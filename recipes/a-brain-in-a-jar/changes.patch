@@ -1,0 +1,186 @@
+--- a/src/main/java/demo/brain/Brain.java
++++ b/src/main/java/demo/brain/Brain.java
+@@ -5,7 +5,6 @@
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.enterprise.event.Observes;
+ import java.lang.foreign.ValueLayout;
+-import java.nio.file.Path;
+ import java.util.Properties;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+@@ -48,8 +47,6 @@
+ 
+     @ConfigProperty(name = "quarkus.http.port")
+     int port;
+-    @ConfigProperty(name = "brain.data")
+-    String folder;
+ 
+     private final ExecutorService gpu = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("gpu").factory());
+     private Wiring wiring;
+@@ -99,26 +96,12 @@
+     }
+ 
+     private void load() throws Exception {
+-        var data = Path.of(folder);
+-        long all = 0;
+-        for (var d : Data.values()) {
+-            all += d.missing(data) ? d.packed : 0;
+-        }
+-        long done = 0;
+-        if (all > 0) {
+-            LOG.infof("Fetching the brain, %d MB, into %s. This happens only once.", all / 1_000_000, data);
+-        }
+-        for (var d : Data.values()) {
+-            if (d.missing(data)) {
+-                long before = done;
+-                long sum = all;
+-                d.fetch(data, bytes -> doing = "Fetching the brain, %d of %d MB. This happens only once.".formatted((before + bytes) / 1_000_000, sum / 1_000_000));
+-                done += d.packed;
+-            }
+-        }
++        long all = Data.WIRING.packed + Data.SHAPES.packed;
++        byte[] who = Data.WIRING.fetch(bytes -> fetching(bytes, all));
++        byte[] looks = Data.SHAPES.fetch(bytes -> fetching(Data.WIRING.packed + bytes, all));
+         doing = "Waking the brain";
+-        wiring = Wiring.read(data.resolve(Data.WIRING.file));
+-        shapes = Shapes.read(data.resolve(Data.SHAPES.file));
++        wiring = Wiring.read(who);
++        shapes = Shapes.read(looks);
+         int n = wiring.neurons();
+         kind = new IntArray(n);
+         kind.init(0);
+@@ -149,6 +132,10 @@
+         volt = new FloatArray(n);
+         input = new FloatArray(n);
+         last = new FloatArray(2 * n);
++    }
++
++    private void fetching(long bytes, long all) {
++        doing = "Fetching the brain, %d of %d MB.".formatted(bytes / 1_000_000, all / 1_000_000);
+     }
+ 
+     private int[] find(Properties names, String group) {
+--- a/src/main/java/demo/brain/Shapes.java
++++ b/src/main/java/demo/brain/Shapes.java
+@@ -1,10 +1,7 @@
+ package demo.brain;
+ 
+-import java.io.IOException;
+-import java.lang.foreign.Arena;
++import java.lang.foreign.MemorySegment;
+ import java.lang.foreign.ValueLayout;
+-import java.nio.channels.FileChannel;
+-import java.nio.file.Path;
+ import java.util.stream.IntStream;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+@@ -14,33 +11,31 @@
+ 
+     static final float UNIT = 0.02f;
+ 
+-    static Shapes read(Path file) throws IOException {
+-        try (var channel = FileChannel.open(file); var arena = Arena.ofShared()) {
+-            var all = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+-            int neurons = all.get(ValueLayout.JAVA_INT, 0);
+-            int points = all.get(ValueLayout.JAVA_INT, 4);
+-            int[] first = new int[neurons + 1];
+-            for (int i = 0; i < neurons; i++) {
+-                first[i + 1] = first[i] + all.get(ValueLayout.JAVA_INT, 8 + 4L * i);
+-            }
+-            var shapes = new Shapes(points, new FloatArray(3 * points), new FloatArray(points), new IntArray(points), new IntArray(points));
+-            var nodes = all.asSlice(8 + 4L * neurons);
+-            IntStream.range(0, neurons).parallel().forEach(n -> {
+-                for (int i = first[n]; i < first[n + 1]; i++) {
+-                    int back = nodes.get(ValueLayout.JAVA_SHORT, 8L * i + 6) & 0xffff;
+-                    double far = 0;
+-                    for (int k = 0; k < 3; k++) {
+-                        float v = nodes.get(ValueLayout.JAVA_SHORT, 8L * i + 2 * k) * UNIT;
+-                        shapes.places.set(3 * i + k, k == 0 ? v : -v); // in the file, y goes down and z to the back
+-                        double d = v - (k == 0 ? 1 : -1) * shapes.places.get(3 * (i - back) + k);
+-                        far += d * d;
+-                    }
+-                    shapes.back.set(i, back);
+-                    shapes.owner.set(i, n);
+-                    shapes.along.set(i, back == 0 ? 0 : shapes.along.get(i - back) + (float) Math.sqrt(far));
+-                }
+-            });
+-            return shapes;
++    static Shapes read(byte[] file) {
++        var all = MemorySegment.ofArray(file);
++        int neurons = all.get(ValueLayout.JAVA_INT, 0);
++        int points = all.get(ValueLayout.JAVA_INT, 4);
++        int[] first = new int[neurons + 1];
++        for (int i = 0; i < neurons; i++) {
++            first[i + 1] = first[i] + all.get(ValueLayout.JAVA_INT, 8 + 4L * i);
+         }
++        var shapes = new Shapes(points, new FloatArray(3 * points), new FloatArray(points), new IntArray(points), new IntArray(points));
++        var nodes = all.asSlice(8 + 4L * neurons);
++        IntStream.range(0, neurons).parallel().forEach(n -> {
++            for (int i = first[n]; i < first[n + 1]; i++) {
++                int back = nodes.get(ValueLayout.JAVA_SHORT, 8L * i + 6) & 0xffff;
++                double far = 0;
++                for (int k = 0; k < 3; k++) {
++                    float v = nodes.get(ValueLayout.JAVA_SHORT, 8L * i + 2 * k) * UNIT;
++                    shapes.places.set(3 * i + k, k == 0 ? v : -v); // in the file, y goes down and z to the back
++                    double d = v - (k == 0 ? 1 : -1) * shapes.places.get(3 * (i - back) + k);
++                    far += d * d;
++                }
++                shapes.back.set(i, back);
++                shapes.owner.set(i, n);
++                shapes.along.set(i, back == 0 ? 0 : shapes.along.get(i - back) + (float) Math.sqrt(far));
++            }
++        });
++        return shapes;
+     }
+ }
+--- a/src/main/java/demo/brain/Wiring.java
++++ b/src/main/java/demo/brain/Wiring.java
+@@ -1,11 +1,7 @@
+ package demo.brain;
+ 
+-import java.io.IOException;
+-import java.lang.foreign.Arena;
+ import java.lang.foreign.MemorySegment;
+ import java.lang.foreign.ValueLayout;
+-import java.nio.channels.FileChannel;
+-import java.nio.file.Path;
+ import java.util.HashMap;
+ import java.util.Map;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+@@ -14,22 +10,20 @@
+ /** Who is connected to whom, sorted by the neuron that listens. @param first where the connections of a neuron begin @param from who speaks @param synapses how many, below 0 if they calm */
+ record Wiring(int neurons, int connections, long[] ids, IntArray first, IntArray from, ShortArray synapses) {
+ 
+-    static Wiring read(Path file) throws IOException {
+-        try (var channel = FileChannel.open(file); var arena = Arena.ofConfined()) {
+-            var all = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+-            int n = all.get(ValueLayout.JAVA_INT, 0);
+-            int m = all.get(ValueLayout.JAVA_INT, 4);
+-            long at = 8;
+-            long[] ids = all.asSlice(at, 8L * n).toArray(ValueLayout.JAVA_LONG);
+-            at += 8L * n;
+-            var first = new IntArray(n + 1);
+-            at = copy(all, at, first.getSegment());
+-            var from = new IntArray(m);
+-            at = copy(all, at, from.getSegment());
+-            var synapses = new ShortArray(m);
+-            copy(all, at, synapses.getSegment());
+-            return new Wiring(n, m, ids, first, from, synapses);
+-        }
++    static Wiring read(byte[] file) {
++        var all = MemorySegment.ofArray(file);
++        int n = all.get(ValueLayout.JAVA_INT, 0);
++        int m = all.get(ValueLayout.JAVA_INT, 4);
++        long at = 8;
++        long[] ids = all.asSlice(at, 8L * n).toArray(ValueLayout.JAVA_LONG);
++        at += 8L * n;
++        var first = new IntArray(n + 1);
++        at = copy(all, at, first.getSegment());
++        var from = new IntArray(m);
++        at = copy(all, at, from.getSegment());
++        var synapses = new ShortArray(m);
++        copy(all, at, synapses.getSegment());
++        return new Wiring(n, m, ids, first, from, synapses);
+     }
+ 
+     private static long copy(MemorySegment all, long at, MemorySegment to) {

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts the tool, and builds it before its first use.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+jar=$here/tool/target/togo-tool-1.0.0.jar
+if [ ! -f "$jar" ] || [ -n "$(find "$here/pom.xml" "$here/runtime/pom.xml" "$here/tool/pom.xml" "$here/runtime/src/main" "$here/tool/src/main" -newer "$jar" | head -1)" ]; then
+    (cd "$here" && ./mvnw -q -B -DskipTests package) >&2
+fi
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$jar:$here/runtime/target/togo-runtime-1.0.0.jar:$here/tool/target/lib/*" togo.Main "$@"

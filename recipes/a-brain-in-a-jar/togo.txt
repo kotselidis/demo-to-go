@@ -1,0 +1,3 @@
+note: The brain comes with the page: 167 MB to download, and about 1 GB of memory while it lives. That is too much for most phones.
+file data/wiring.bin.gz: https://github.com/kotselidis/a-brain-in-a-jar/releases/download/data-1/wiring.bin.gz
+file data/shapes.bin.gz: https://github.com/kotselidis/a-brain-in-a-jar/releases/download/data-1/shapes.bin.gz

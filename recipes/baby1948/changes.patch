@@ -1,0 +1,306 @@
+--- a/src/main/java/demo/baby/Engine.java
++++ b/src/main/java/demo/baby/Engine.java
+@@ -7,15 +7,12 @@
+ import jakarta.ws.rs.Produces;
+ import java.io.IOException;
+ import java.io.UncheckedIOException;
+-import java.lang.management.ManagementFactory;
+ import java.util.Map;
+ import java.util.Properties;
+ import java.util.TreeMap;
+-import java.util.concurrent.TimeUnit;
+-import java.util.regex.Pattern;
+ import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
+ 
+-/** What is under the hood, for the page: which GPU, how busy it is, how long each kernel takes, and what Java does. */
++/** What is under the hood, for the page: which GPU, and how long each kernel takes. A browser does not say how busy the GPU and the CPU are. */
+ @Singleton
+ @Path("/api/tech")
+ public class Engine {
+@@ -24,18 +21,14 @@
+     public record Gpu(String name, String backend, int cores, int load, long memory) {
+     }
+ 
+-    /** @param kernels ms of each @param cpu percent of all cores together, that this program uses */
++    /** @param kernels ms of each @param cpu percent of all cores together, that this program uses, or -1 @param heap or -1 */
+     public record Tech(Gpu gpu, Map<String, Double> kernels, Map<String, String> versions, String java, double cpu, int cores, long heap) {
+     }
+ 
+-    private static final Pattern LOAD = Pattern.compile("\"Device Utilization %\"=(\\d+)"), MEMORY = Pattern.compile("\"In use system memory\"=(\\d+)"), CORES = Pattern.compile("\"gpu-core-count\" = (\\d+)");
+-    private static final boolean MAC = System.getProperty("os.name").startsWith("Mac");
+-
+     @Inject
+     Room room;
+     private final Map<String, String> versions = versions();
+     private Gpu gpu;
+-    private long asked;
+ 
+     static Map<String, String> versions() {
+         try (var in = Engine.class.getResourceAsStream("/data/versions.properties")) {
+@@ -55,48 +48,14 @@
+         if (room.doing() != null) {
+             return new Tech(null, Map.of(), versions, Runtime.version().toString(), 0, 0, 0);
+         }
+-        var system = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+-        return new Tech(gpu(), room.kernels(), versions, Runtime.version().toString(), Math.max(0, system.getProcessCpuLoad()) * 100, system.getAvailableProcessors(), ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed());
++        return new Tech(gpu(), room.kernels(), versions, Runtime.version().toString(), -1, 0, -1);
+     }
+ 
+-    /** The operating system knows how busy the GPU is, and TornadoVM does not. */
+-    private synchronized Gpu gpu() throws Exception {
+-        if (gpu != null && System.nanoTime() - asked < 900_000_000L) {
+-            return gpu;
+-        }
+-        asked = System.nanoTime();
++    private Gpu gpu() {
+         if (gpu == null) {
+             var device = room.alone(TornadoExecutionPlan::getDefaultDevice);
+-            if (device == null) {
+-                return null; // the demo ends
+-            }
+             gpu = new Gpu(device.getPhysicalDevice().getDeviceName().strip(), device.getTornadoVMBackend().name(), 0, -1, -1);
+         }
+-        try {
+-            if (MAC) {
+-                String said = ask("ioreg", "-r", "-d", "1", "-c", "IOAccelerator");
+-                gpu = new Gpu(gpu.name, gpu.backend, (int) find(CORES, said, 0), (int) find(LOAD, said, -1), find(MEMORY, said, -1));
+-            } else {
+-                String[] said = ask("nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits").lines().findFirst().orElse("").split(",");
+-                gpu = new Gpu(gpu.name, gpu.backend, 0, Integer.parseInt(said[0].strip()), Long.parseLong(said[1].strip()) << 20);
+-            }
+-        } catch (IOException | RuntimeException e) {
+-            gpu = new Gpu(gpu.name, gpu.backend, gpu.cores, -1, -1); // this computer has no such program
+-        }
+         return gpu;
+-    }
+-
+-    private static long find(Pattern what, String in, long otherwise) {
+-        var found = what.matcher(in);
+-        return found.find() ? Long.parseLong(found.group(1)) : otherwise;
+-    }
+-
+-    private static String ask(String... command) throws Exception {
+-        var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+-        var said = new String(process.getInputStream().readAllBytes());
+-        if (!process.waitFor(2, TimeUnit.SECONDS)) {
+-            process.destroy();
+-        }
+-        return said;
+     }
+ }
+--- a/src/main/java/demo/baby/Hunt.java
++++ b/src/main/java/demo/baby/Hunt.java
+@@ -1,10 +1,5 @@
+ package demo.baby;
+ 
+-import java.util.stream.IntStream;
+-import jdk.incubator.vector.IntVector;
+-import jdk.incubator.vector.VectorMask;
+-import jdk.incubator.vector.VectorOperators;
+-import jdk.incubator.vector.VectorSpecies;
+ import uk.ac.manchester.tornado.api.GridScheduler;
+ import uk.ac.manchester.tornado.api.KernelContext;
+ import uk.ac.manchester.tornado.api.TaskGraph;
+@@ -144,7 +139,7 @@
+         }
+     }
+ 
+-    /** All cores of the CPU, one program after the other on each. */
++    /** One core of the CPU, one program after the other. It makes room for the pictures now and then, because in the browser they need the same core. */
+     static final class Plain implements Way {
+         @Override
+         public int batch() {
+@@ -153,16 +148,18 @@
+ 
+         @Override
+         public int find(int round, int wanted) {
+-            int most = 1 << 14;
+-            return IntStream.range(0, BATCH / most).parallel().map(part -> {
+-                var s = new int[LINES];
+-                for (int n = part * most; n < (part + 1) * most; n++) {
+-                    if (fits(s, round, n, wanted)) {
+-                        return n;
+-                    }
++            var s = new int[LINES];
++            long rested = System.nanoTime();
++            for (int n = 0; n < BATCH; n++) {
++                if (fits(s, round, n, wanted)) {
++                    return n;
+                 }
+-                return -1;
+-            }).filter(n -> n >= 0).min().orElse(-1);
++                if ((n & 4095) == 0 && System.nanoTime() - rested > 12_000_000) {
++                    Thread.yield();
++                    rested = System.nanoTime();
++                }
++            }
++            return -1;
+         }
+ 
+         private static boolean fits(int[] s, int round, int n, int wanted) {
+@@ -189,82 +186,6 @@
+                 }
+             }
+             return false;
+-        }
+-    }
+-
+-    /** All cores of the CPU, and on each as many programs side by side as fit into its vectors, with the Vector API. */
+-    static final class Vectors implements Way {
+-        private static final VectorSpecies<Integer> SPECIES = IntVector.SPECIES_PREFERRED;
+-        private static final int WIDE = SPECIES.length();
+-
+-        @Override
+-        public int batch() {
+-            return BATCH;
+-        }
+-
+-        @Override
+-        public int find(int round, int wanted) {
+-            int most = 1 << 14;
+-            return IntStream.range(0, BATCH / most).parallel().map(part -> {
+-                var s = new int[LINES * WIDE]; // line by line, the programs side by side
+-                for (int n = part * most; n < (part + 1) * most; n += WIDE) {
+-                    int hit = some(s, round, n, wanted);
+-                    if (hit >= 0) {
+-                        return n + hit;
+-                    }
+-                }
+-                return -1;
+-            }).filter(n -> n >= 0).min().orElse(-1);
+-        }
+-
+-        private static IntVector mix(IntVector h) {
+-            h = h.lanewise(VectorOperators.XOR, h.lanewise(VectorOperators.LSHR, 16)).mul(0x7feb352d);
+-            h = h.lanewise(VectorOperators.XOR, h.lanewise(VectorOperators.LSHR, 15)).mul(0x846ca68b);
+-            return h.lanewise(VectorOperators.XOR, h.lanewise(VectorOperators.LSHR, 16));
+-        }
+-
+-        private static int some(int[] s, int round, int n, int wanted) {
+-            var lane = IntVector.zero(SPECIES).addIndex(1);
+-            var number = lane.add(n);
+-            var one = mix(number.mul(0x9e3779b9).add(round * 0x632be5ab));
+-            var two = mix(one.add(number));
+-            java.util.Arrays.fill(s, 0);
+-            for (int line = 1; line <= FREE; line++) {
+-                var bits = (line <= 4 ? one : two).lanewise(VectorOperators.LSHR, (line - 1) % 4 * 7);
+-                bits.and(15).or(bits.lanewise(VectorOperators.LSHR, 4).and(7).lanewise(VectorOperators.LSHL, 13)).intoArray(s, line * WIDE);
+-            }
+-            java.util.Arrays.fill(s, 9 * WIDE, 10 * WIDE, STOP);
+-            java.util.Arrays.fill(s, 10 * WIDE, 11 * WIDE, 1);
+-            var a = IntVector.zero(SPECIES);
+-            var control = IntVector.zero(SPECIES);
+-            VectorMask<Integer> runs = SPECIES.maskAll(true);
+-            for (int step = 0; step < STEPS && runs.anyTrue(); step++) {
+-                control = control.add(1);
+-                var now = take(s, control.and(31).mul(WIDE).add(lane));
+-                var place = now.and(31).mul(WIDE).add(lane);
+-                var value = take(s, place);
+-                var f = now.lanewise(VectorOperators.LSHR, 13).and(7);
+-                var load = f.eq(2);
+-                var subtract = f.and(6).eq(4);
+-                var store = f.eq(3).and(runs);
+-                if (store.anyTrue()) {
+-                    for (int k = 0; k < WIDE; k++) {
+-                        if (store.laneIsSet(k)) {
+-                            s[place.lane(k)] = a.lane(k);
+-                        }
+-                    }
+-                }
+-                var sign = a.lanewise(VectorOperators.LSHR, 31);
+-                control = control.blend(value, f.eq(0)).add(value, f.eq(1)).add(sign, f.eq(6));
+-                a = a.blend(value.neg(), load.and(runs)).sub(value, subtract.and(runs));
+-                runs = runs.andNot(f.eq(7));
+-            }
+-            var hits = a.eq(wanted).andNot(runs);
+-            return hits.anyTrue() ? hits.firstTrue() : -1;
+-        }
+-
+-        private static IntVector take(int[] s, IntVector at) {
+-            return IntVector.fromArray(SPECIES, s, 0, at.toArray(), 0);
+         }
+     }
+ }
+--- a/src/main/java/demo/baby/HuntSocket.java
++++ b/src/main/java/demo/baby/HuntSocket.java
+@@ -10,7 +10,7 @@
+ import org.jboss.logging.Logger;
+ import tools.jackson.databind.ObjectMapper;
+ 
+-/** The page wants a program that gives a certain number. The GPU and the CPU look for it, one after the other, so that nobody disturbs. */
++/** The page wants a program that gives a certain number. The GPU and one core of the CPU look for it, one after the other, so that nobody disturbs. */
+ @Singleton
+ @WebSocket(path = "/hunt")
+ public class HuntSocket {
+@@ -41,7 +41,7 @@
+         try {
+             int wanted = Integer.parseInt(text.strip());
+             if (runners == null) {
+-                runners = List.of(new Runner("gpu", new Hunt.OnGpu()), new Runner("plain", new Hunt.Plain()), new Runner("vectors", new Hunt.Vectors()));
++                runners = List.of(new Runner("gpu", new Hunt.OnGpu()), new Runner("plain", new Hunt.Plain()));
+             }
+             for (var runner : runners) {
+                 if (runner.name.equals("gpu")) {
+--- a/src/main/resources/META-INF/resources/app.js
++++ b/src/main/resources/META-INF/resources/app.js
+@@ -215,7 +215,7 @@
+ $('webcam').onclick = () => film ? stopFilm() : startFilm()
+ 
+ // ---- find a program
+-const NAMES = { gpu: 'GPU, TornadoVM', plain: 'CPU, plain Java', vectors: 'CPU, Vector API' }
++const NAMES = { gpu: 'GPU, TornadoVM', plain: 'One CPU core, Java' }
+ let race = {}, sought = 0
+ const million = n => n < 1e6 ? count(n) : (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' million'
+ $('find').onsubmit = e => {
+@@ -234,7 +234,7 @@
+     const g = race.gpu
+     $('outcome').textContent = !g.over ? `${million(g.tried)} programs tried` : g.found ? `Number ${count(g.tried)} gives ${sought}. The machine in the middle has it now.` : `Nothing among ${million(g.tried)} programs.`
+     if (news.way === 'gpu' && news.found) { load(news.program, news.program.map((w, n) => n > 0 && n < 10 && codeOf(w) !== null)); $('speed').value = '0.0012'; if (isOut() || others() > .05) { const [x, y] = middle(chosen); go(nearest(), x, y, 5) } }
+-    if (news.way === 'vectors' && news.over) end()
++    if (news.way === 'plain' && news.over) end()
+   }
+ }
+ $('about').onclick = () => { $('real').showModal(); $('real').scrollTop = 0 }
+--- a/src/main/resources/META-INF/resources/index.html
++++ b/src/main/resources/META-INF/resources/index.html
+@@ -106,12 +106,12 @@
+     <dt>The program</dt><dd>It looks for the highest factor of a number, by trying one after the other and only with subtraction. The original of 21 June 1948 is lost. This is the version that its author Tom Kilburn and Geoff Tootill reconstructed in 1996. For the numbers that were tried in 1948 it takes as many instructions as Tootill published.</dd>
+     <dt>The numbers</dt><dd>The one in the middle has 262,144, the most famous one from 1948. The others have numbers between 2 and 20,001, and get a new one when they are done. A machine that has just finished lights up.</dd>
+     <dt>The big picture</dt><dd>The program does not need 632 of the 1,024 bits. They are free, so the picture is there. The wall shows the memory of the machine in the middle: each of its dots is made of 1,024 machines. The answers stay right.</dd>
+-    <dt>The webcam</dt><dd>Each machine is one point of the picture, and switches on more of its free bits where it is bright. The one in the middle does not take part. The pictures go only from this page to the demo on this computer. They are not saved.</dd>
+-    <dt>The GPU load</dt><dd>It comes from the operating system and counts all programs on this computer, not only this one. The time of each kernel comes from TornadoVM's own profiler.</dd>
++    <dt>The webcam</dt><dd>Each machine is one point of the picture, and switches on more of its free bits where it is bright. The one in the middle does not take part. The pictures go only from this page to the demo in this page. They are not saved.</dd>
++    <dt>The times</dt><dd>The time of each kernel comes from the clock of the GPU, if the browser gives it to the page. A browser does not say how busy the GPU is.</dd>
+     <dt>The speed</dt><dd>1.2 thousandths of a second for an instruction, as the University of Manchester says. It changed from day to day: the famous run took 52 minutes, here it takes 42.</dd>
+     <dt>Your program</dt><dd>It runs on the GPU like all the others, on the machine in the middle. The Baby had no list like this one and no names such as LDN: people switched on each bit by hand, with the buttons under the screen. The names came later.</dd>
+-    <dt>The narrator</dt><dd>A synthetic voice: Kokoro, a speech network with 82 million parameters, which runs on the CPU of this computer. Nothing goes out. The man is British, and the demo gives him vowels of the north of England, such as in "up", "last" and "one". It is not the voice of a real person from Manchester.</dd>
+-    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and the CPU go through the same programs in the same order, one after the other, for 10 seconds at most, and both ways on the CPU use all its cores. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
++    <dt>The narrator</dt><dd>He speaks only in the version that runs with a JVM. Here you can read along.</dd>
++    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and one core of the CPU go through the same programs in the same order, one after the other, for 10 seconds at most. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
+     <dt>The screen</dt><dd>Real: a dot for a zero, a dash for a one, the lowest bit on the left, and the line in use is brighter. The real one shows such a square in its round glass too. Made up: the glow, that the screen is in the photo, and that from far away everything is shown brighter.</dd>
+   </dl>
+   <h2>Thanks to</h2>
+--- a/src/main/resources/META-INF/resources/program.js
++++ b/src/main/resources/META-INF/resources/program.js
+@@ -339,10 +339,11 @@
+ }
+ function tech({ gpu, kernels, versions, java, cpu, cores, heap }) {
+   if (!gpu) return
+-  const backend = { METAL: 'Metal', PTX: 'PTX', CUDA: 'CUDA', OPENCL: 'OpenCL' }[gpu.backend] ?? gpu.backend
++  const backend = { METAL: 'Metal', PTX: 'PTX', CUDA: 'CUDA', OPENCL: 'OpenCL', WEBGPU: 'WebGPU' }[gpu.backend] ?? gpu.backend
+   put($('tornado'), `TornadoVM ${versions.tornadovm}, ${backend}`)
+   put($('load'), gpu.load < 0 ? 'GPU' : gpu.load + '%')
+   put($('gpu'), (gpu.load < 0 ? '' : 'GPU in use\n') + gpu.name + (gpu.cores ? `\n${gpu.cores} cores` : ''))
++  $('curve').hidden = gpu.load < 0
+   curve.push(Math.max(0, gpu.load)); if (curve.length > 60) curve.shift()
+   const c = $('curve').getContext('2d'), x = i => 260 - (curve.length - 1 - i) * 4.4, y = v => 65 - v * .62
+   c.clearRect(0, 0, 260, 68); c.beginPath(); curve.forEach((v, i) => c.lineTo(x(i), y(v)))
+@@ -351,7 +352,7 @@
+   $('bar').replaceChildren(...parts.map(p => { const d = cell('div', ''); d.title = `${p.name}: ${p.ms.toFixed(2)} ms`; d.style.cssText = `flex: ${p.ms / (whole || 1)} 0 0; background: ${p.color}`; return d }))
+   if ($('techbody').hidden) return
+   $('key').replaceChildren(...parts.map(p => { const d = cell('div', ''), i = cell('i', ''); i.style.background = p.color; d.append(i, p.name, cell('span', p.ms.toFixed(2) + ' ms')); return d }))
+-  $('stack').replaceChildren(...[['Kernels for a picture', `${Object.keys(kernels).length}, ${whole.toFixed(1)} ms`], gpu.memory > 0 && ['GPU memory in use', bytes(gpu.memory)], ['Java', java], ['CPU load of the demo', `${cpu.toFixed(1)}% of ${cores} cores`], ['Java heap', bytes(heap)], ['Voice', `Kokoro in jinfer ${versions.jinfer}, CPU`], ['Web', `Quarkus ${versions.quarkus}`]].filter(Boolean).flatMap(([a, b]) => [cell('dt', a), cell('dd', b)]))
++  $('stack').replaceChildren(...[['Kernels for a picture', `${Object.keys(kernels).length}, ${whole.toFixed(1)} ms`], gpu.memory > 0 && ['GPU memory in use', bytes(gpu.memory)], ['Java', `compiled for the browser with TeaVM`], cpu >= 0 && ['CPU load of the demo', `${cpu.toFixed(1)}% of ${cores} cores`], heap >= 0 && ['Java heap', bytes(heap)]].filter(Boolean).flatMap(([a, b]) => [cell('dt', a), cell('dd', b)]))
+ }
+ $('more').onclick = () => { const open = $('techbody').hidden; $('techbody').hidden = !open; $('more').setAttribute('aria-expanded', open); $('more').textContent = open ? 'Less' : 'More' }
+ 
