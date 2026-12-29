@@ -68,7 +68,7 @@
   shadow.innerHTML = `<style>
     :host { position: fixed; z-index: 2147483000; font: 13px/1.45 system-ui, sans-serif; color: #eee }
     details, p { background: #1c1c1fee; border: 1px solid #555; border-radius: 8px; margin: 6px 0 0; max-width: min(380px, calc(100vw - 24px)); box-sizing: border-box }
-    summary { cursor: pointer; padding: 6px 12px } ul { margin: 0; padding: 2px 14px 10px 28px } li { margin: 3px 0 } details[open] { max-height: 50vh; overflow: auto }
+    summary { cursor: pointer; padding: 6px 12px } ul { margin: 0; padding: 2px 14px 10px 28px } li { margin: 3px 0 } a { color: #8ab4f8; overflow-wrap: anywhere } details[open] { max-height: 50vh; overflow: auto }
     p { padding: 8px 12px; border-color: #d66; cursor: pointer }
   </style>`
   const SPOTS = [['left', 'bottom'], ['right', 'bottom'], ['left', 'top'], ['right', 'top'], ['center', 'bottom'], ['center', 'top'], ['left', 'middle'], ['right', 'middle']]
@@ -110,7 +110,13 @@
   if (missing.length) {
     const box = document.createElement('details'), title = document.createElement('summary'), list = document.createElement('ul')
     title.textContent = 'What is different in this version'
-    for (const m of missing) { const li = document.createElement('li'); li.textContent = m; list.append(li) }
+    // an address in a note is a link
+    const linked = text => text.split(/(https?:\/\/\S*[^\s.,;:!?)])/).map((t, n) => {
+      if (n % 2 === 0) return t
+      const a = document.createElement('a'); a.textContent = t.replace(/^https?:\/\//, ''); a.href = t; a.target = '_blank'; a.rel = 'noopener'
+      return a
+    })
+    for (const m of missing) { const li = document.createElement('li'); li.append(...linked(m)); list.append(li) }
     box.append(title, list); shadow.append(box); show()
   }
   const said = new Set()

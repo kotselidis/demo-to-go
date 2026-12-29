@@ -93,8 +93,8 @@ public record Settings(String main, Map<String, String> leftOut, List<String> no
 
     public List<String> forVisitors() {
         var all = new ArrayList<String>();
-        leftOut.values().stream().distinct().forEach(all::add);
-        notes.stream().filter(n -> !all.contains(n)).forEach(all::add);
-        return all;
+        all.addAll(notes);
+        all.addAll(leftOut.values());
+        return all.stream().distinct().toList();
     }
 }
