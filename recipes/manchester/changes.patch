@@ -1,0 +1,175 @@
+diff -ruN a/src/main/java/demo/city/Land.java b/src/main/java/demo/city/Land.java
+--- a/src/main/java/demo/city/Land.java
++++ b/src/main/java/demo/city/Land.java
+@@ -4,6 +4,7 @@
+ import java.io.IOException;
+ import java.io.UncheckedIOException;
+ import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
+ import java.util.List;
+ import javax.imageio.ImageIO;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+@@ -24,11 +25,22 @@
+     }
+ 
+     static Land read() {
++        var files = new ArrayList<>(List.of("ground.png", "around_ground.png", "roofs.png", "kinds.png", "times.png", "around_trees.png", "trees.png", "shapes.gz",
++                "today.jpg", "map1650.jpg", "map1809.jpg", "map1850.jpg", "map1889.jpg", "map1955.jpg", "edges_old.png", "edges_now.png", "edges_then.png"));
++        for (String row : lines("walls/walls.csv")) {
++            String name = "walls/" + row.substring(0, row.indexOf(','));
++            files.addAll(List.of(name + ".jpg", name + "_night.jpg"));
++            if (Land.class.getResource("/data/" + name + "_deep.png") != null) {
++                files.add(name + "_deep.png");
++            }
++        }
++        files.addAll(List.of("farground.png", "far.png", "far.jpg", "farmaps.jpg", "around.jpg", "wyld.jpg"));
++        Download.start(files);
+         return new Land(grounds(), allThings(), Shapes.read(), maps(), painted(), around(), colors("farmaps.jpg", "far.jpg", "around.jpg"), colors("wyld.jpg"), rows());
+     }
+ 
+     private static BufferedImage image(String name) {
+-        try (var in = Land.class.getResourceAsStream("/data/" + name)) {
++        try (var in = Download.get(name)) {
+             return ImageIO.read(in);
+         } catch (IOException e) {
+             throw new UncheckedIOException(e);
+diff -ruN a/src/main/java/demo/city/Painter.java b/src/main/java/demo/city/Painter.java
+--- a/src/main/java/demo/city/Painter.java
++++ b/src/main/java/demo/city/Painter.java
+@@ -6,6 +6,7 @@
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import togo.web.Resources;
+ import uk.ac.manchester.tornado.api.GridScheduler;
+ import uk.ac.manchester.tornado.api.KernelContext;
+ import uk.ac.manchester.tornado.api.TaskGraph;
+@@ -15,6 +16,7 @@
+ import uk.ac.manchester.tornado.api.exceptions.TornadoExecutionPlanException;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
++import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
+ 
+ /** Has the GPU draw the pictures. */
+ final class Painter implements AutoCloseable {
+@@ -39,6 +41,7 @@
+     private int pictures, wide = City.WIDTH, tall = City.HEIGHT, moving = City.WIDTH;
+     private double usual = IN_TIME; // milliseconds for a full picture
+     private byte[] ready;
++    private List<TornadoNativeArray> sent; // what only the GPU needs, until it has it
+ 
+     Painter() {
+         for (int i = 0; i < City.CELLS; i++) {
+@@ -67,6 +70,7 @@
+                 .task("shine", City::shine, new KernelContext(), view, light, depth, matte, glow, soft)
+                 .task("develop", City::develop, new KernelContext(), view, light, depth, sum, picture)
+                 .transferToHost(DataTransferMode.EVERY_EXECUTION, picture);
++        sent = List.of(land.photo(), land.walls(), land.farPhoto(), land.sheet(), high, light, depth, sum, matte, glow, soft);
+         var grids = new GridScheduler();
+         threads(grids, "city.build", 3 * City.CELLS);
+         threads(grids, "city.small", 3 * City.SMALL * City.SMALL);
+@@ -145,6 +149,10 @@
+         }
+         long start = System.nanoTime();
+         plan.execute();
++        if (sent != null) { // a page cannot have as much memory as a program
++            sent.forEach(Resources::giveBack);
++            sent = null;
++        }
+         if (quick && !still) {
+             pace((System.nanoTime() - start) / 1e6);
+         }
+diff -ruN a/src/main/java/demo/city/Shapes.java b/src/main/java/demo/city/Shapes.java
+--- a/src/main/java/demo/city/Shapes.java
++++ b/src/main/java/demo/city/Shapes.java
+@@ -1,10 +1,10 @@
+ package demo.city;
+ 
+ import java.io.IOException;
++import java.io.InputStream;
+ import java.io.UncheckedIOException;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+-import java.util.zip.GZIPInputStream;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+ 
+@@ -14,7 +14,7 @@
+     private static final double MARGIN = 0.25; // a cell knows walls that are so close
+ 
+     static Shapes read() {
+-        try (var in = new GZIPInputStream(Shapes.class.getResourceAsStream("/data/shapes.gz"), 1 << 16)) {
++        try (var in = Download.get("shapes.gz")) {
+             var head = numbers(in, 1 + City.SETS);
+             int roofs = head.getInt(), walls = 0;
+             var many = new int[City.SETS];
+@@ -42,7 +42,7 @@
+         }
+     }
+ 
+-    private static ByteBuffer numbers(GZIPInputStream in, int many) throws IOException {
++    private static ByteBuffer numbers(InputStream in, int many) throws IOException {
+         return ByteBuffer.wrap(in.readNBytes(4 * many)).order(ByteOrder.LITTLE_ENDIAN);
+     }
+ 
+diff -ruN a/src/main/java/demo/city/Show.java b/src/main/java/demo/city/Show.java
+--- a/src/main/java/demo/city/Show.java
++++ b/src/main/java/demo/city/Show.java
+@@ -84,7 +84,7 @@
+     }
+ 
+     String doing() {
+-        return trouble == null ? "Unrolling the old maps" : trouble;
++        return trouble == null ? "Unrolling the old maps" + Download.progress() : trouble;
+     }
+ 
+     Film film() {
+diff -ruN a/src/main/java/demo/city/Sounds.java b/src/main/java/demo/city/Sounds.java
+--- a/src/main/java/demo/city/Sounds.java
++++ /dev/null
+@@ -1,19 +0,0 @@
+-package demo.city;
+-
+-import io.quarkus.vertx.http.runtime.filters.Filters;
+-import jakarta.enterprise.event.Observes;
+-import jakarta.inject.Singleton;
+-
+-/** The files of the narrator and the music are MP3. They have another ending, because JBang cannot fetch files that end in mp3 from a private repository. */
+-@Singleton
+-class Sounds {
+-
+-    void tellTheBrowser(@Observes Filters filters) {
+-        filters.register(call -> {
+-            if (call.normalizedPath().endsWith(".sound")) {
+-                call.response().putHeader("Content-Type", "audio/mpeg");
+-            }
+-            call.next();
+-        }, 100);
+-    }
+-}
+diff -ruN a/src/main/resources/META-INF/resources/app.js b/src/main/resources/META-INF/resources/app.js
+--- a/src/main/resources/META-INF/resources/app.js
++++ b/src/main/resources/META-INF/resources/app.js
+@@ -153,7 +153,7 @@
+   shownAt = shownAt.filter(t => now - t < 2000)
+   const [name, backend] = state.gpu.split(', ')
+   set('gpu', `Live from Java, on ${name}`)
+-  set('backend', { METAL: 'Metal', OPENCL: 'OpenCL', PTX: 'CUDA' }[backend] ?? backend ?? '')
++  set('backend', { METAL: 'Metal', OPENCL: 'OpenCL', PTX: 'CUDA', WEBGPU: 'WebGPU' }[backend] ?? backend ?? '')
+   set('speed', shownAt.length > 4 && now - shownAt[0] > 900 ? `${Math.round((shownAt.length - 1) / (now - shownAt[0]) * 1000)} pictures a second` : '')
+ }
+ 
+diff -ruN a/src/main/resources/META-INF/resources/index.html b/src/main/resources/META-INF/resources/index.html
+--- a/src/main/resources/META-INF/resources/index.html
++++ b/src/main/resources/META-INF/resources/index.html
+@@ -23,8 +23,8 @@
+ <div id="corner"><section id="tech" aria-label="Technology">
+   <p id="gpu"></p>
+   <dl>
+-    <dt>Pictures</dt><dd><a href="https://www.tornadovm.org" target="_blank" rel="noopener">TornadoVM 8.3.1</a>, <span id="backend"></span></dd>
+-    <dt>Server</dt><dd>Java 25, <a href="https://quarkus.io" target="_blank" rel="noopener">Quarkus 4.0.1</a></dd>
++    <dt>Pictures</dt><dd><a href="https://www.tornadovm.org" target="_blank" rel="noopener">TornadoVM</a>, <span id="backend"></span></dd>
++    <dt>Java</dt><dd>In your browser, with <a href="https://teavm.org" target="_blank" rel="noopener">TeaVM</a>. No server</dd>
+     <dt>Walls</dt><dd><a href="https://github.com/beestream-ai/jitNN" target="_blank" rel="noopener">jitNN</a>, FLUX.2 klein</dd>
+     <dt>Voice</dt><dd><a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>, Kokoro</dd>
+     <dt>Now</dt><dd id="speed"></dd>

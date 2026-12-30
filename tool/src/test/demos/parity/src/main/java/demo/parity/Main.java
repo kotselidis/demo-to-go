@@ -95,6 +95,7 @@ public class Main {
         part("streams", Main::streams);
         part("threads", Main::threads);
         part("bytes", Main::bytes);
+        part("pictures", Main::pictures);
         part("language", Main::language);
         part("time", Main::time);
         System.out.println("SAYS done");
@@ -396,8 +397,29 @@ public class Main {
             say("resource", in.lines().map(String::toUpperCase).toList());
         }
         say("missing", Main.class.getResourceAsStream("/data/none.txt"));
+        java.io.InputStream parts = new java.io.ByteArrayInputStream("one two three four".getBytes(StandardCharsets.UTF_8));
+        say("parts", new String(parts.readNBytes(4)) + "|" + (char) parts.read() + "|" + new String(parts.readNBytes(3)) + "|" + parts.skip(2) + "|" + parts.available() + "|" + new String(parts.readAllBytes()) + "|" + parts.readAllBytes().length + "|" + parts.read());
         var data = new java.io.DataInputStream(new java.io.ByteArrayInputStream(new byte[] {0, 0, 1, 2, 63, -128, 0, 0}));
         say("data", data.readInt() + " " + data.readFloat());
+    }
+
+    /** PNG files of all kinds, with all filters. */
+    static void pictures() throws Exception {
+        for (String name : List.of("gray16", "gray8", "gray2", "rgb8", "rgba8", "rgb16", "graya8", "palette4", "palette8")) {
+            java.awt.image.BufferedImage image;
+            try (var in = Main.class.getResourceAsStream("/data/" + name + ".png")) {
+                image = javax.imageio.ImageIO.read(in);
+            }
+            var raster = image.getRaster();
+            say(name, image.getWidth() + " x " + image.getHeight() + ", type " + image.getType() + ", " + raster.getNumBands());
+            for (int band = 0; band < raster.getNumBands(); band++) {
+                say(name + " " + band, Arrays.toString(raster.getSamples(0, 0, 13, 11, band, (int[]) null)) + " " + raster.getSample(5, 7, band) + " " + Arrays.toString(raster.getSamples(3, 4, 2, 3, band, new int[8])));
+            }
+            if (!name.startsWith("gray") && !name.equals("rgb16")) { // Java makes gray lighter on its way to red, green and blue
+                say(name + " colors", Arrays.toString(image.getRGB(0, 0, 13, 11, null, 0, 13)));
+            }
+        }
+        say("place", (Main.class.getResource("/data/words.txt") != null) + " " + Main.class.getResource("/data/none.txt"));
     }
 
     static String describe(Object o) {

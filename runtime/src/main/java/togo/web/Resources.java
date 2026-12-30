@@ -1,10 +1,11 @@
 package togo.web;
 
-import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
+import togo.java.io.ByteArrayInputStream;
+import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
 
 /** The files that were beside the classes of the demo. They are fetched when Java wants them. */
 public final class Resources {
@@ -18,6 +19,22 @@ public final class Resources {
         return place == null ? null : new ByteArrayInputStream(fetch(place));
     }
 
+    /** @return the address of a file, or null if there is no such file */
+    public static java.net.URL where(String name) {
+        String place = place(name);
+        try {
+            return place == null ? null : new java.net.URL(Js.place(place));
+        } catch (java.net.MalformedURLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** For large files: the browser unpacks what is packed with gzip, much faster than Java does here. @param name as in getResourceAsStream, without the slash at the start @param progress hears how many bytes have come @return null if there is no such file */
+    public static byte[] fetchNamed(String name, java.util.function.LongConsumer progress) {
+        String place = place(name);
+        return place == null ? null : fetch(place, progress);
+    }
+
     /** @return the bytes of a file of the site */
     public static byte[] fetch(String place) {
         return Js.bytes(Js.await(get(Js.place(place))));
@@ -27,6 +44,14 @@ public final class Resources {
     public static byte[] fetch(String place, java.util.function.LongConsumer progress) {
         return Js.bytes(Js.await(stream(Js.place(place), bytes -> progress.accept((long) bytes))));
     }
+
+    /** For large arrays that Java does not need again after the first execution has sent them to the graphics card: gives Java's copy back to the browser. The kernels keep theirs. */
+    public static void giveBack(TornadoNativeArray array) {
+        detach(array.memory());
+    }
+
+    @JSBody(params = "array", script = "structuredClone(array.buffer, { transfer: [array.buffer] });")
+    private static native void detach(JSObject array);
 
     @JSFunctor
     private interface Count extends JSObject {

@@ -142,6 +142,7 @@ export class Gpu {
     for (const t of graph.tasks) for (const a of t.arrays) arrays.add(a)
     for (const i of graph.in) arrays.add(i.array)
     for (const o of graph.out) arrays.add(o)
+    if ([...arrays].some(a => a.buffer.detached)) throw new Error(`${graph.name}: Java has given an array back, so it cannot go to the graphics card again`)
     for (const [array, other] of graph.from) {
       if (!other.places) { // it has not run yet, so the array is as Java left it
         await this.build(other)

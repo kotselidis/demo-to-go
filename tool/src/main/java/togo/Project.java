@@ -75,7 +75,7 @@ public final class Project {
     /** Every change has to fit exactly, because half of them would make another demo. */
     private static void change(Path changes, Path to) throws IOException {
         try {
-            var process = new ProcessBuilder("patch", "-p1", "--batch", "--forward", "--fuzz=0", "-i", changes.toAbsolutePath().toString()).directory(to.toFile()).redirectErrorStream(true).start();
+            var process = new ProcessBuilder("patch", "-p1", "--batch", "--forward", "--fuzz=0", "-E", "-i", changes.toAbsolutePath().toString()).directory(to.toFile()).redirectErrorStream(true).start();
             process.getOutputStream().close();
             String said = new String(process.getInputStream().readAllBytes());
             if (process.waitFor() != 0) {

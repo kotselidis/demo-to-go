@@ -10,8 +10,16 @@ public class Raster {
 
     /** @param band 0 for red or gray, 1 for green, 2 for blue, 3 for how solid it is */
     public int getSample(int x, int y, int band) {
-        int c = of.getRGB(x, y);
-        return band == 3 ? c >>> 24 : c >> 16 - 8 * band & 255;
+        var one = new int[1];
+        of.samples(x, y, 1, 1, band, one);
+        return one[0];
+    }
+
+    /** @param to where the numbers go, or null for a new array */
+    public int[] getSamples(int x, int y, int w, int h, int band, int[] to) {
+        var all = to == null ? new int[w * h] : to;
+        of.samples(x, y, w, h, band, all);
+        return all;
     }
 
     public int getNumBands() {

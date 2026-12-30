@@ -110,7 +110,7 @@ final class Page {
         }
         Files.writeString(own.resolve("setup.json"), setup.append("}}"));
         Files.copy(js, own.resolve("demo.js"));
-        for (String name : List.of("gpu.js", "worker.js")) {
+        for (String name : List.of("gpu.js", "png.js", "worker.js")) {
             Files.writeString(own.resolve(name), part(name));
         }
         var start = new StringBuilder("window.togoAnswers = [");

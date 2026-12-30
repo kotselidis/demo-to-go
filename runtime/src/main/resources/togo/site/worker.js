@@ -1,5 +1,6 @@
 // The demo's Java lives here, beside the page, so that the page never has to wait for it.
 import { Gpu } from './gpu.js'
+import { png, colors } from './png.js'
 
 { // Java's threads hand over to each other with setTimeout(…, 0), and browsers let that take 4 ms. A message is faster.
   const slow = globalThis.setTimeout.bind(globalThis), clear = globalThis.clearTimeout.bind(globalThis), line = new MessageChannel(), waiting = new Map()
@@ -17,7 +18,7 @@ const tell = (what, move = []) => postMessage(what, move)
 const early = []
 const togo = globalThis.togo = {
   site: new URL('../', import.meta.url).href,
-  tell,
+  tell, png, colors,
   /** Java puts here what it does with a message of the page. */
   hear: null,
   listen(hear) { togo.hear = hear; for (const m of early.splice(0)) hear(m) }
