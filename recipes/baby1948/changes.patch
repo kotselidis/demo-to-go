@@ -72,7 +72,7 @@
 -            gpu = new Gpu(gpu.name, gpu.backend, gpu.cores, -1, -1); // this computer has no such program
 -        }
          return gpu;
-     }
+-    }
 -
 -    private static long find(Pattern what, String in, long otherwise) {
 -        var found = what.matcher(in);
@@ -86,7 +86,7 @@
 -            process.destroy();
 -        }
 -        return said;
--    }
+     }
  }
 --- a/src/main/java/demo/baby/Hunt.java
 +++ b/src/main/java/demo/baby/Hunt.java
@@ -138,10 +138,12 @@
          }
  
          private static boolean fits(int[] s, int round, int n, int wanted) {
-@@ -191,80 +188,4 @@
+@@ -189,82 +186,6 @@
+                 }
+             }
              return false;
-         }
-     }
+-        }
+-    }
 -
 -    /** All cores of the CPU, and on each as many programs side by side as fit into its vectors, with the Vector API. */
 -    static final class Vectors implements Way {
@@ -216,8 +218,8 @@
 -
 -        private static IntVector take(int[] s, IntVector at) {
 -            return IntVector.fromArray(SPECIES, s, 0, at.toArray(), 0);
--        }
--    }
+         }
+     }
  }
 --- a/src/main/java/demo/baby/HuntSocket.java
 +++ b/src/main/java/demo/baby/HuntSocket.java
@@ -273,7 +275,7 @@
      <dt>Your program</dt><dd>It runs on the GPU like all the others, on the machine in the middle. The Baby had no list like this one and no names such as LDN: people switched on each bit by hand, with the buttons under the screen. The names came later.</dd>
 -    <dt>The narrator</dt><dd>A synthetic voice: Kokoro, a speech network with 82 million parameters, which runs on the CPU of this computer. Nothing goes out. The man is British, and the demo gives him vowels of the north of England, such as in "up", "last" and "one". It is not the voice of a real person from Manchester.</dd>
 -    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and the CPU go through the same programs in the same order, one after the other, for 10 seconds at most, and both ways on the CPU use all its cores. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
-+    <dt>The narrator</dt><dd>The browser reads his texts, with an English voice of this computer, and a British one if there is one. So he sounds different on each computer. Voices that would send the text to a server are not used.</dd>
++    <dt>The narrator</dt><dd>The tutorial was recorded with <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noopener">Kokoro</a>, a speech network, in Java with <a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>. What he says about a running program is new each time. There the browser speaks, with an English voice of this computer, and a British one if there is one. So he sounds different in these places, and on each computer. Voices that would send the text to a server are not used.</dd>
 +    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and one core of the CPU go through the same programs in the same order, one after the other, for 10 seconds at most. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
      <dt>The screen</dt><dd>Real: a dot for a zero, a dash for a one, the lowest bit on the left, and the line in use is brighter. The real one shows such a square in its round glass too. Made up: the glow, that the screen is in the photo, and that from far away everything is shown brighter.</dd>
    </dl>
@@ -322,14 +324,14 @@
  function happened(line, word, a, now) {
    const f = word >>> 13 & 7, s = word & 31, next = now.line + 1 & 31
    return `Line ${line} ` + [`jumps to line ${next}.`, `jumps to line ${next}.`, `loads line ${s} and turns the sign: ${minus(now.a)}.`, `stores ${minus(now.a)} in line ${s}.`,
-@@ -191,13 +167,29 @@
+@@ -191,29 +167,70 @@
  $('program').onclick = () => { if (programming) { teach(-1); program(false); $('speed').value = '1'; if (now.stopped) restart() } else program(true) }
  
  // ---- the narrator
 -// One line to the loudspeaker stays open. If each sentence opened its own, wireless headphones would wake up anew each time, and the voice would fall behind.
 -const sounds = new Map()
 -let air, loud, saying = null
-+// The browser speaks, with a voice of this computer. Voices that send the text to a server are not used.
++// What is always the same was recorded with the voice of the original. Everything else the browser speaks, with a voice of this computer. Voices that send the text to a server are not used.
 +const speech = window.speechSynthesis
 +let saying = null
 +const MEN = /Daniel|Arthur|Oliver|George|Ryan|Thomas/
@@ -357,17 +359,38 @@
    }
    return air.resume()
  }
-@@ -205,15 +197,18 @@
+ addEventListener('pointerdown', () => { if (pressed('voice')) speaker() })
  const wait = seconds => new Promise(r => setTimeout(r, Math.max(0, seconds * 1000)))
  const pressed = id => $(id).getAttribute('aria-pressed') === 'true'
- let telling = 0
+-let telling = 0
 -const sound = text => {
 -  if (!sounds.has(text)) {
 -    sounds.set(text, fetch('/api/say', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text }).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer() }).then(b => { if (!air) speaker(); return air.decodeAudioData(b) }))
 -    sounds.get(text).catch(() => sounds.delete(text))
--  }
++let telling = 0, playing = null
++const recorded = fetch('voice/voice.json').then(r => r.ok ? r.json() : {}).catch(() => ({})), pieces = new Map()
++/** The recording of a sentence. */
++function piece(file) {
++  if (!pieces.has(file)) {
++    const sound = fetch(`voice/${file}`).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer() }).then(b => air.decodeAudioData(b))
++    sound.catch(() => pieces.delete(file))
++    pieces.set(file, sound)
+   }
 -  return sounds.get(text)
--}
++  return pieces.get(file)
+ }
++/** Plays a recording. @param begins when one can hear it */
++async function play(buffer, begins) {
++  const mine = telling
++  if (air.state !== 'running') await Promise.race([speaker(), wait(1)])
++  if (mine !== telling) return
++  if (air.state !== 'running') throw new DOMException('', 'NotAllowedError')
++  await new Promise(done => {
++    playing = new AudioBufferSourceNode(air, { buffer })
++    playing.connect(air.destination); playing.onended = done; playing.start()
++    setTimeout(begins, 1000 * (air.outputLatency || 0))
++  })
++}
 +/** Says one sentence. @param begins when one can hear it */
 +const speak = (text, man, begins) => new Promise((done, fail) => {
 +  const u = saying = new SpeechSynthesisUtterance(text.replace(/-(?=\d)/g, 'minus '))
@@ -380,17 +403,20 @@
 +})
  const sentences = text => text.replaceAll('−', '-').split(/(?<=[.!?]) +/)
 -function hush() { telling++; talking = false; saying?.stop(); saying = null; put($('listen'), 'Listen'); $('voicing').textContent = ''; follow(null) }
-+function hush() { telling++; talking = false; saying = null; speech?.cancel(); put($('listen'), 'Listen'); $('voicing').textContent = ''; follow(null) }
++function hush() { telling++; talking = false; saying = null; speech?.cancel(); playing?.stop(); playing = null; put($('listen'), 'Listen'); $('voicing').textContent = ''; follow(null) }
  /** Lights up the sentence that is being said, and shows the frames that belong to it. @param n null when nobody speaks */
  function follow(where, n) {
    document.querySelectorAll('.said').forEach(s => s.classList.remove('said'))
-@@ -228,30 +223,20 @@
+@@ -228,30 +245,32 @@
    put($('listen'), 'Quiet')
    const slow = setTimeout(() => { if (mine === telling) $('voicing').textContent = 'The narrator is getting ready' }, 700)
    try {
 -    const all = sentences(text)
 -    let end = 0
-+    const all = sentences(text), man = await findVoice()
++    const all = sentences(text), files = await recorded, known = all.every(s => files[s])
++    if (mine !== telling) return
++    if (known) speaker().catch(() => {})
++    let man
      for (let n = 0; n < all.length; n++) {
 -      const piece = await sound(all[n])
 -      if (all[n + 1]) sound(all[n + 1]).catch(() => {}) // so that it is ready
@@ -400,11 +426,19 @@
 -      const begin = Math.max(air.currentTime + .02, end), source = new AudioBufferSourceNode(air, { buffer: piece })
 -      source.connect(loud); source.start(begin); saying = source; end = begin + piece.duration
 -      await wait(begin - air.currentTime + (air.outputLatency || 0)) // now it is in the ears
--      if (mine !== telling) return
++      const begins = () => { if (mine === telling) { $('voicing').textContent = ''; follow(where, n) } }
++      if (known && all[n + 1]) piece(files[all[n + 1]]).catch(() => {}) // so that it is ready
++      const sound = known && await piece(files[all[n]]).catch(() => null)
+       if (mine !== telling) return
 -      $('voicing').textContent = ''; follow(where, n)
 -      await wait(end - air.currentTime - (all[n + 1] ? .12 : 0))
 -      if (mine !== telling) return
-+      await speak(all[n], man, () => { if (mine === telling) { $('voicing').textContent = ''; follow(where, n) } })
++      if (sound) await play(sound, begins)
++      else {
++        man ??= await findVoice()
++        if (mine !== telling) return
++        await speak(all[n], man, begins)
++      }
      }
 +    if (mine !== telling) return
      put($('listen'), 'Listen'); follow(null)
@@ -420,7 +454,7 @@
  
  // ---- the tutorial
  let lessons = [], at = -1, solved = false, about = ''
-@@ -280,10 +265,7 @@
+@@ -280,10 +299,7 @@
      having = s.id
    }
    changed = false
@@ -432,7 +466,7 @@
  }
  /** Looks if the visitor has done what the lesson asks for. */
  function lesson() {
-@@ -339,10 +321,11 @@
+@@ -339,10 +355,11 @@
  }
  function tech({ gpu, kernels, versions, java, cpu, cores, heap }) {
    if (!gpu) return
@@ -445,7 +479,7 @@
    curve.push(Math.max(0, gpu.load)); if (curve.length > 60) curve.shift()
    const c = $('curve').getContext('2d'), x = i => 260 - (curve.length - 1 - i) * 4.4, y = v => 65 - v * .62
    c.clearRect(0, 0, 260, 68); c.beginPath(); curve.forEach((v, i) => c.lineTo(x(i), y(v)))
-@@ -351,7 +334,7 @@
+@@ -351,7 +368,7 @@
    $('bar').replaceChildren(...parts.map(p => { const d = cell('div', ''); d.title = `${p.name}: ${p.ms.toFixed(2)} ms`; d.style.cssText = `flex: ${p.ms / (whole || 1)} 0 0; background: ${p.color}`; return d }))
    if ($('techbody').hidden) return
    $('key').replaceChildren(...parts.map(p => { const d = cell('div', ''), i = cell('i', ''); i.style.background = p.color; d.append(i, p.name, cell('span', p.ms.toFixed(2) + ' ms')); return d }))

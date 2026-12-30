@@ -88,11 +88,11 @@ These run in the browser. Each one was compared with the original on the JVM, on
 | Demo | How | Kernels | Site | Compared with the original |
 | --- | --- | --- | --- | --- |
 | what-if | as it is | 1 of 1 | 1.8 MB | In all 13 goals, the same best player and the same films. Chances differ by at most 0.03 percentage points |
-| baby1948 | with a recipe | 8 of 8 | 3.7 MB | The whole memory of 1,048,576 machines after 6,000 instructions is identical. No value in four pictures differs by more than 1 of 255 |
+| baby1948 | with a recipe | 8 of 8 | 5.4 MB | The whole memory of 1,048,576 machines after 6,000 instructions is identical. No value in four pictures differs by more than 1 of 255 |
 | a-brain-in-a-jar | with a recipe | 7 of 7 | 167 MB | The spikes of all 138,639 neurons over 200 steps are identical, and so is the picture |
 | manchester | with a recipe | 7 of 7 | 246 MB | All maps, heights, houses and walls that go to the graphics card are identical. In ten pictures of the film, no value differs by more than 15 of 255, and the mean difference is below 0.25 |
 
-What visitors of these versions miss: in baby1948 the narrator speaks with a voice of the visitor's computer instead of his own, the page does not say how busy the computer is, and "Find a program" compares the GPU with plain Java on one core, not with the Vector API on all cores. The brain needs about 1 GB of memory, which is too much for most phones. Manchester needs several GB, and about 27 seconds to start instead of 9.
+What visitors of these versions miss: in baby1948 the narrator has his own voice only in the tutorial, which was recorded, and speaks about running programs with a voice of the visitor's computer, the page does not say how busy the computer is, and "Find a program" compares the GPU with plain Java on one core, not with the Vector API on all cores. The brain needs about 1 GB of memory, which is too much for most phones. Manchester needs several GB, and about 27 seconds to start instead of 9.
 
 These do not convert as they are. All were checked, none was changed:
 
