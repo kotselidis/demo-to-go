@@ -1,0 +1,3647 @@
+--- a/src/main/java/demo/sun/Crafts.java
++++ b/src/main/java/demo/sun/Crafts.java
+@@ -6,7 +6,6 @@
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+-import java.util.Comparator;
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
+@@ -104,7 +103,29 @@
+     }
+ 
+     private static void order(float[][] parts, int from, int to, int side) {
+-        Arrays.sort(parts, from, to, Comparator.comparingDouble(t -> middle(t, side)));
++        // the same order as Arrays.sort with a Comparator, but ten times as fast in a browser
++        int count = to - from;
++        var was = Arrays.copyOfRange(parts, from, to);
++        var keys = new double[count];
++        int[] now = new int[count], next = new int[count];
++        for (int i = 0; i < count; i++) {
++            keys[i] = middle(was[i], side);
++            now[i] = i;
++        }
++        for (int wide = 1; wide < count; wide *= 2) {
++            for (int at = 0; at < count; at += 2 * wide) {
++                int a = at, half = Math.min(at + wide, count), b = half, end = Math.min(at + 2 * wide, count);
++                for (int i = at; i < end; i++) {
++                    next[i] = a < half && (b >= end || keys[now[a]] <= keys[now[b]]) ? now[a++] : now[b++];
++                }
++            }
++            int[] t = now;
++            now = next;
++            next = t;
++        }
++        for (int i = 0; i < count; i++) {
++            parts[from + i] = was[now[i]];
++        }
+     }
+ 
+     private static float[] empty() {
+--- a/src/main/java/demo/sun/Engine.java
++++ b/src/main/java/demo/sun/Engine.java
+@@ -2,14 +2,11 @@
+ 
+ import jakarta.inject.Inject;
+ import jakarta.inject.Singleton;
+-import java.lang.management.ManagementFactory;
+ import java.util.Map;
+-import java.util.concurrent.TimeUnit;
+-import java.util.regex.Pattern;
+ import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
+ import uk.ac.manchester.tornado.api.common.TornadoDevice;
+ 
+-/** What is under the hood, for the page: which GPU, how busy it is, how long each kernel takes, and what the JVM does. */
++/** What is under the hood, for the page: which GPU, and how long each kernel takes. A browser does not say how busy the computer is. */
+ @Singleton
+ public class Engine {
+ 
+@@ -17,28 +14,16 @@
+     record Gpu(String name, String backend, int cores, int load, long memory) {
+     }
+ 
+-    /** @param cpu percent of all cores together, that this program uses */
+-    record Jvm(String version, double cpu, int cores, long heap, long pauses, int threads) {
++    record Tech(Gpu gpu, double picture, Map<String, Double> steps, long copied, int orbits, Map<String, String> versions, String music) {
+     }
+ 
+-    record Tech(Gpu gpu, Jvm jvm, double picture, Map<String, Double> steps, long copied, int orbits, Map<String, String> versions, Voice.Work voice, String music) {
+-    }
+-
+-    private static final Pattern LOAD = Pattern.compile("\"Device Utilization %\"=(\\d+)");
+-    private static final Pattern MEMORY = Pattern.compile("\"In use system memory\"=(\\d+)");
+-    private static final Pattern CORES = Pattern.compile("\"gpu-core-count\" = (\\d+)");
+-    private static final boolean MAC = System.getProperty("os.name").startsWith("Mac");
+-
+     @Inject
+     Space space;
+     @Inject
+-    Voice voice;
+-    @Inject
+     Music music;
+ 
+     private final Map<String, String> versions = versions();
+     private Gpu gpu;
+-    private long asked;
+ 
+     static Map<String, String> versions() {
+         try {
+@@ -52,49 +37,12 @@
+         }
+     }
+ 
+-    /** The operating system knows how busy the GPU is, and TornadoVM does not. */
+-    private synchronized Gpu gpu() throws Exception {
+-        if (gpu != null && System.nanoTime() - asked < 900_000_000L) {
+-            return gpu;
+-        }
+-        asked = System.nanoTime();
++    Tech now() throws Exception {
+         if (gpu == null) {
+             TornadoDevice device = space.borrow(TornadoExecutionPlan::getDefaultDevice);
+             gpu = new Gpu(device.getPhysicalDevice().getDeviceName().strip(), device.getTornadoVMBackend().name(), 0, -1, -1);
+         }
+-        try {
+-            if (MAC) {
+-                String said = ask("ioreg", "-r", "-d", "1", "-c", "IOAccelerator");
+-                gpu = new Gpu(gpu.name, gpu.backend, (int) find(CORES, said, 0), (int) find(LOAD, said, -1), find(MEMORY, said, -1));
+-            } else {
+-                String[] said = ask("nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits").lines().findFirst().orElse("").split(",");
+-                gpu = new Gpu(gpu.name, gpu.backend, 0, Integer.parseInt(said[0].strip()), Long.parseLong(said[1].strip()) << 20);
+-            }
+-        } catch (java.io.IOException | RuntimeException e) {
+-            gpu = new Gpu(gpu.name, gpu.backend, gpu.cores, -1, -1); // this computer has no such program
+-        }
+-        return gpu;
+-    }
+-
+-    private static long find(Pattern what, String in, long otherwise) {
+-        var found = what.matcher(in);
+-        return found.find() ? Long.parseLong(found.group(1)) : otherwise;
+-    }
+-
+-    private static String ask(String... command) throws Exception {
+-        var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+-        var said = new String(process.getInputStream().readAllBytes());
+-        if (!process.waitFor(2, TimeUnit.SECONDS)) {
+-            process.destroy();
+-        }
+-        return said;
+-    }
+-
+-    Tech now() throws Exception {
+-        var system = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+-        long pauses = ManagementFactory.getGarbageCollectorMXBeans().stream().mapToLong(g -> Math.max(0, g.getCollectionTime())).sum();
+-        var jvm = new Jvm(Runtime.version().toString(), Math.max(0, system.getProcessCpuLoad()) * 100, system.getAvailableProcessors(), ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(), pauses, Thread.activeCount());
+         var meter = space.meter();
+-        return new Tech(gpu(), jvm, meter.picture(), meter.steps(), meter.copied(), space.solving(), versions, voice.work(), music.last());
++        return new Tech(gpu, meter.picture(), meter.steps(), meter.copied(), space.solving(), versions, music.last());
+     }
+ }
+--- a/src/main/java/demo/sun/Facts.java
++++ b/src/main/java/demo/sun/Facts.java
+@@ -1,214 +0,0 @@
+-package demo.sun;
+-
+-import java.io.IOException;
+-import java.util.ArrayList;
+-import java.util.Comparator;
+-import java.util.HashMap;
+-import java.util.HashSet;
+-import java.util.LinkedHashSet;
+-import java.util.List;
+-import java.util.Locale;
+-import java.util.Map;
+-import java.util.Set;
+-import java.util.function.Function;
+-import java.util.regex.Pattern;
+-
+-/** What the narrator can look up before an answer: numbers, stories, and the words of NASA about its photos. */
+-final class Facts {
+-
+-    /** @param about id of a world, or null @param from who says so, for the page */
+-    record Fact(String about, String from, String text) {
+-    }
+-
+-    private record Entry(Fact fact, Map<String, Integer> words, int length) {
+-    }
+-
+-    private static final Set<String> EMPTY = Set.of(("a an the is are was were be been do does did has have had i you we it its he she they them this that these those there here of in on at to for from by with and or but not no so as than then what which who whom whose "
+-            + "where when why how much many can could would will shall should may might tell me about please my your our any some very really if ever long far say know think there's what's").split(" "));
+-    private static final Map<String, String> SAME = Map.ofEntries(Map.entry("biggest", "larg"), Map.entry("big", "larg"), Map.entry("large", "larg"), Map.entry("largest", "larg"), Map.entry("bigger", "larg"), Map.entry("hot", "hott"), Map.entry("hottest", "hott"), Map.entry("hotter", "hott"), Map.entry("warm", "hott"),
+-            Map.entry("cold", "temperatur"), Map.entry("coldest", "temperatur"), Map.entry("landed", "land"), Map.entry("landing", "land"), Map.entry("volcano", "volcan"), Map.entry("volcanoes", "volcan"), Map.entry("volcanic", "volcan"), Map.entry("humans", "people"), Map.entry("human", "people"), Map.entry("men", "people"), Map.entry("person", "people"), Map.entry("astronaut", "people"), Map.entry("astronauts", "people"),
+-            Map.entry("alien", "life"), Map.entry("aliens", "life"), Map.entry("living", "life"), Map.entry("live", "life"), Map.entry("lives", "life"), Map.entry("breathe", "air"), Map.entry("atmosphere", "air"), Map.entry("oxygen", "air"), Map.entry("heavy", "weigh"), Map.entry("weight", "weigh"), Map.entry("fast", "fast"), Map.entry("fastest", "fast"), Map.entry("speed", "fast"),
+-            Map.entry("begin", "birth"), Map.entry("began", "birth"), Map.entry("beginning", "birth"), Map.entry("born", "birth"), Map.entry("made", "birth"), Map.entry("make", "birth"), Map.entry("form", "birth"), Map.entry("formed", "birth"), Map.entry("created", "birth"), Map.entry("start", "birth"), Map.entry("started", "birth"), Map.entry("origin", "birth"), Map.entry("die", "end"), Map.entry("dies", "end"), Map.entry("explode", "supernova"), Map.entry("explodes", "supernova"), Map.entry("farthest", "far"), Map.entry("furthest", "far"), Map.entry("ring", "ring"), Map.entry("sea", "ocean"), Map.entry("seas", "ocean"), Map.entry("probe", "spacecraft"), Map.entry("sun's", "sun"));
+-
+-    private static final Pattern WEIGHT = Pattern.compile("(\\d{1,6}(?:\\.\\d{1,3})?)\\s*(kg|kilo(?:gram)?s?|pounds?|lbs?)\\b");
+-
+-    private final Worlds worlds;
+-    private final List<Entry> entries = new ArrayList<>();
+-    private final Map<String, Integer> seen = new HashMap<>(); // in how many facts a word is
+-    private final Map<String, String> names = new HashMap<>(); // of worlds, in small letters
+-
+-    /** @param photos the words of NASA about a photo, by its id, or null */
+-    Facts(Worlds worlds, Missions missions, List<Life.Chapter> life, Function<String, String> photos) throws IOException {
+-        this.worlds = worlds;
+-        for (var w : worlds.all) {
+-            if (w.known() || !w.name().matches("S/.*")) {
+-                names.putIfAbsent(w.name().toLowerCase(), w.id());
+-            }
+-        }
+-        names.put("moon", "moon");
+-        names.put("halley", "halley");
+-        names.put("67p", "67p");
+-        for (String line : Worlds.lines("facts.txt")) {
+-            String[] f = line.split("\\|");
+-            add(f[0].equals("-") ? null : f[0], f[1], f[2]);
+-        }
+-        for (var w : worlds.all) {
+-            if (!w.story().isEmpty()) {
+-                add(w.id(), "Story of " + w.name(), w.story().replaceFirst("^(This is|This)\\b", w.name() + ": $1"));
+-            }
+-            if (w.radius() > 0 && w.parent() != null) {
+-                add(w.id(), "JPL, " + w.name(), numbers(w));
+-            }
+-            for (String id : w.photos()) {
+-                String text = photos.apply(id);
+-                if (text != null) {
+-                    text = text.replaceAll("https?://\\S+", "").replaceAll("\\s+", " ").strip();
+-                    add(w.id(), "NASA, photo " + id, w.name() + ". " + (text.length() > 600 ? text.substring(0, text.lastIndexOf(' ', 600)) + " …" : text));
+-                }
+-            }
+-        }
+-        var many = worlds.all.stream().filter(w -> w.planet() >= 0).sorted(Comparator.comparingLong((World w) -> -moons(w))).toList();
+-        add(many.getFirst().id(), "JPL, all moons", "%s has the most moons of all planets: %d. %s is second with %d.".formatted(many.get(0).name(), moons(many.get(0)), many.get(1).name(), moons(many.get(1))));
+-        for (var m : missions.all) {
+-            for (var c : m.chapters()) {
+-                add(c.behind() == null || c.behind().equals("sun") ? c.look().equals("craft") || c.look().equals("sun") ? null : c.look() : c.behind(), "Mission " + m.name() + ", " + c.when(), m.name() + " (" + m.who() + "): " + c.text());
+-            }
+-        }
+-        for (var c : life) {
+-            add("sun", c.id().equals("bang") || c.id().equals("first") ? "Life of the universe" : "Life of the Sun", c.title() + " (" + c.when() + "): " + c.text());
+-        }
+-    }
+-
+-    private void add(String about, String from, String text) {
+-        var words = new HashMap<String, Integer>();
+-        var all = words(text);
+-        all.forEach(w -> words.merge(w, 1, Integer::sum));
+-        words.keySet().forEach(w -> seen.merge(w, 1, Integer::sum));
+-        entries.add(new Entry(new Fact(about, from, text), words, all.size()));
+-    }
+-
+-    static List<String> words(String text) {
+-        return java.util.Arrays.stream(text.toLowerCase().replace('’', '\'').split("[^\\p{L}\\d']+")).filter(w -> !w.isEmpty() && !EMPTY.contains(w)).map(w -> SAME.containsKey(w) ? SAME.get(w) : stem(w)).toList();
+-    }
+-
+-    private static String stem(String word) {
+-        String w = word.replaceFirst("'s?$", "");
+-        for (String end : new String[] {"ing", "ies", "ed", "es", "s", "e", "y"}) {
+-            if (w.length() - end.length() >= 3 && w.endsWith(end) && !w.endsWith("ss") && !w.endsWith("us")) {
+-                return w.substring(0, w.length() - end.length());
+-            }
+-        }
+-        return w;
+-    }
+-
+-    /** Worlds that a text names, in this order. */
+-    List<String> named(String text) {
+-        var found = new LinkedHashSet<String>();
+-        String[] w = text.toLowerCase().replace('’', '\'').replaceAll("'s\\b", "").split("[^\\p{L}\\d]+");
+-        for (int i = 0; i < w.length; i++) {
+-            String id = names.get(w[i]);
+-            if (id != null && !(w[i].equals("moon") && i > 0 && Set.of("which", "what", "a", "every", "largest", "biggest", "smallest", "this", "only", "new", "small", "little", "tiny", "icy", "one", "coldest", "hottest", "whose", "each", "of").contains(w[i - 1]))) {
+-                found.add(id);
+-            }
+-        }
+-        return List.copyOf(found);
+-    }
+-
+-    /** Whether it speaks of something from before. */
+-    static boolean points(String question) {
+-        return question.toLowerCase().matches(".*\\b(it|its|they|their|that one|this one|(on|to|go|get|live|lives|land|landed|walked|gone|been|flown) there)\\b.*");
+-    }
+-
+-    /** The facts that fit best. @param before worlds of the last question and answer, for "and how big is it?" */
+-    List<Fact> find(String question, List<String> before, int most) {
+-        var asked = new HashSet<>(words(question));
+-        var about = named(question);
+-        var hints = about.isEmpty() && points(question) ? before : about;
+-        String small = question.toLowerCase().replaceAll("\\s+", " ");
+-        double usual = entries.stream().mapToInt(Entry::length).average().orElse(1);
+-        record Hit(Entry entry, double points) {
+-        }
+-        return entries.stream().map(e -> {
+-            double points = 0;
+-            for (String w : asked) {
+-                int n = e.words.getOrDefault(w, 0);
+-                if (n > 0) {
+-                    points += Math.log(1 + (entries.size() - seen.get(w) + 0.5) / (seen.get(w) + 0.5)) * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * e.length / usual));
+-                }
+-            }
+-            if (e.fact.about != null && hints.contains(e.fact.about)) {
+-                points += e.fact.from.startsWith("NASA, photo") || e.fact.from.startsWith("Mission") || e.fact.from.startsWith("Life") ? 1.5 : 4;
+-            }
+-            var mission = e.fact.from.startsWith("Mission ") ? e.fact.from.substring(8, e.fact.from.indexOf(',')).toLowerCase() : null;
+-            if (mission != null && small.matches(".*\\b" + mission + "\\b.*")) {
+-                points += 4;
+-            }
+-            return new Hit(e, points);
+-        }).filter(h -> h.points > 1).sorted(Comparator.comparingDouble((Hit h) -> -h.points)).limit(most).map(h -> h.entry.fact).toList();
+-    }
+-
+-    /** What a scale would show on another world, because small models are bad at this. @return null if nobody asks */
+-    Fact weight(String question, List<String> before) {
+-        var said = WEIGHT.matcher(question.toLowerCase());
+-        var named = new ArrayList<>(named(question));
+-        named.remove("earth");
+-        if (named.isEmpty()) {
+-            named.addAll(before);
+-        }
+-        var world = named.isEmpty() ? null : worlds.get(named.getFirst());
+-        if (world == null || world.mass() <= 0 || world.radius() <= 0 || !said.find()) {
+-            return null;
+-        }
+-        double weight = Double.parseDouble(said.group(1)), there = weight * world.mass() * 6.6743e-11 * 1e24 / Math.pow(world.radius() * 1000, 2) / 9.82;
+-        String unit = said.group(2).startsWith("k") ? "kg" : "pounds";
+-        return new Fact(world.id(), "JPL, " + world.name(), "Somebody who weighs %s %s on the Earth would weigh %s %s on %s.".formatted(said.group(1), unit, round(there), unit, world.name()));
+-    }
+-
+-    private long moons(World planet) {
+-        return worlds.all.stream().filter(w -> w.parent() == planet).count();
+-    }
+-
+-    private static String numbers(World w) {
+-        double r = w.radius() * 1000, m = w.mass() * 1e24;
+-        var orbit = w.planet() >= 0 ? Planets.orbit(w.planet(), Orbit.J2000) : w.orbit();
+-        double days = 2 * Math.PI / Math.abs(orbit.n());
+-        String text = "%s%s is %s km wide. It goes around %s in %s, at a mean distance of %s km.".formatted(w.name(), w.moon() ? ", a moon of " + w.parent().name() + "," : "", round(w.radius() * 2), w.moon() ? w.parent().name() : "the Sun", days > 730 ? round(days / 365.25) + " years" : days > 2 ? round(days) + " days" : round(days * 24) + " hours", round(orbit.a() * Orbit.AU));
+-        if (m > 0) {
+-            double g = 6.6743e-11 * m / (r * r);
+-            text += " Its gravity is %s m/s2, %s times that of the Earth.".formatted(round(g), round(g / 9.82));
+-        }
+-        if (w.day() != 0 && !w.moon()) {
+-            text += " It turns once in %s%s.".formatted(Math.abs(w.day()) > 48 ? round(Math.abs(w.day()) / 24) + " days" : round(Math.abs(w.day())) + " hours", w.day() < 0 ? ", backwards" : "");
+-        }
+-        return text;
+-    }
+-
+-    static String round(double n) {
+-        double unit = n == 0 ? 1 : Math.pow(10, Math.floor(Math.log10(Math.abs(n))) - 2);
+-        double r = Math.round(n / unit) * unit;
+-        return String.format(Locale.ENGLISH, r >= 100 ? "%,.0f" : r >= 10 ? "%.1f" : r >= 0.01 ? "%.2f" : "%.4f", r).replaceFirst("\\.0+$", "");
+-    }
+-
+-    /** The planets side by side, for every comparison. It is a part of the model's instructions. */
+-    String table() {
+-        var text = new StringBuilder("Planets, from the Sun outward: width, one year, one turn, gravity compared with the Earth, moons that JPL knows.\n");
+-        for (var w : worlds.all) {
+-            if (w.planet() >= 0) {
+-                double year = 2 * Math.PI / Planets.orbit(w.planet(), Orbit.J2000).n(), g = w.mass() * 6.6743e-11 * 1e24 / Math.pow(w.radius() * 1000, 2) / 9.82;
+-                text.append("%s: %s km, %s, %s, %s, %d\n".formatted(w.name(), round(w.radius() * 2), year > 730 ? round(year / 365.25) + " years" : round(year) + " days", Math.abs(w.day()) > 48 ? round(Math.abs(w.day()) / 24) + " days" : round(Math.abs(w.day())) + " hours", round(g), moons(w)));
+-            }
+-        }
+-        var moons = worlds.all.stream().filter(w -> w.moon() && w.radius() > 0).sorted(Comparator.comparingDouble((World w) -> -w.radius())).limit(8);
+-        return text.append("Pluto, a dwarf planet and not a planet, has 5 moons.\nThe Sun: 1,391,400 km wide, 333,000 times as heavy as the Earth.\nThe largest moons: ").append(String.join(", ", moons.map(w -> w.name() + " of " + w.parent().name() + " " + round(w.radius() * 2) + " km").toList())).append(".").toString();
+-    }
+-
+-    /** Where something is at this moment. @param id of a world or a spacecraft @param at how to get there, from the Sun, in AU */
+-    static Fact now(String id, String name, double[] at, double[] earth, String day) {
+-        double sun = Flight.length(at) * Orbit.AU, home = Flight.length(new double[] {at[0] - earth[0], at[1] - earth[1], at[2] - earth[2]}) * Orbit.AU, light = home / 299792.458;
+-        return new Fact(id, "JPL, position now", "Right now, on %s, %s is %s km from the Earth and %s km from the Sun. Light and radio need %s from there to the Earth.".formatted(day, name, big(home), big(sun), light < 90 ? "%.1f seconds".formatted(light) : light < 5400 ? "%.0f minutes".formatted(light / 60) : "%.1f hours".formatted(light / 3600)));
+-    }
+-
+-    private static String big(double km) {
+-        return km > 1e9 ? round(km / 1e9) + " billion" : km > 1e6 ? round(km / 1e6) + " million" : round(km);
+-    }
+-}
+--- a/src/main/java/demo/sun/Grasp.java
++++ b/src/main/java/demo/sun/Grasp.java
+@@ -1,74 +0,0 @@
+-package demo.sun;
+-
+-import java.util.List;
+-
+-/** What hands want: one that moves turns the sky, two come closer or go away, and a fist flies on to the next world. The picture is a mirror. */
+-final class Grasp {
+-
+-    /** What changes with this picture. @param yaw to the side @param pitch up or down @param zoom times the distance @param fist it was made just now */
+-    record Move(double yaw, double pitch, double zoom, boolean fist) {
+-    }
+-
+-    private static final double TURN = 3.4; // for a hand that goes through the whole picture
+-    private static final double HOLD = 0.3; // seconds
+-    private static final double AWAY = 0.5;
+-    private static final int[] FINGERS = {5, 9, 13, 17}; // where they begin. The thumb does what it wants
+-
+-    private int before; // open hands in the last picture
+-    private double x;
+-    private double y;
+-    private double apart;
+-    private double tilt;
+-    private double held;
+-    private double gone = AWAY;
+-    private boolean armed;
+-
+-    /** How many of the four fingers are stretched. The tip of a bent one is nearer to the wrist than its middle. */
+-    static int stretched(Hands.Hand hand) {
+-        int n = 0;
+-        for (int f : FINGERS) {
+-            n += hand.apart(0, f + 3) > 1.05 * hand.apart(0, f + 1) ? 1 : 0;
+-        }
+-        return n;
+-    }
+-
+-    /** @param width of the picture in dots @param seconds since the last one */
+-    Move step(List<Hands.Hand> hands, double width, double seconds) {
+-        var open = hands.stream().filter(h -> stretched(h) >= 3).sorted((a, b) -> Double.compare(a.x(9), b.x(9))).toList();
+-        boolean fist = hands.stream().anyMatch(h -> stretched(h) == 0);
+-        gone = fist ? 0 : gone + seconds;
+-        held = fist ? held + seconds : 0;
+-        armed |= !open.isEmpty() && gone > AWAY; // first a hand is open
+-        boolean now = armed && held > HOLD;
+-        armed &= !now;
+-
+-        double yaw = 0;
+-        double pitch = 0;
+-        double zoom = 1;
+-        if (!open.isEmpty() && !fist) {
+-            var a = open.getFirst();
+-            var b = open.getLast();
+-            double toX = (a.x(9) + b.x(9)) / 2 / width;
+-            double toY = (a.y(9) + b.y(9)) / 2 / width;
+-            double toApart = Math.max(0.05, Math.hypot(b.x(9) - a.x(9), b.y(9) - a.y(9)) / width);
+-            double toTilt = open.size() < 2 ? 0 : Math.atan2(b.y(9) - a.y(9), b.x(9) - a.x(9));
+-            if (before == open.size()) { // else a hand came or went, and nothing should jump
+-                yaw = -TURN * calm(toX - x) + (open.size() < 2 ? 0 : calm(toTilt - tilt));
+-                pitch = TURN * calm(toY - y);
+-                zoom = open.size() < 2 ? 1 : Math.clamp(apart / toApart, 0.8, 1.25);
+-            }
+-            x = toX;
+-            y = toY;
+-            apart = toApart;
+-            tilt = toTilt;
+-        }
+-        before = fist ? 0 : open.size();
+-        return new Move(yaw, pitch, zoom, now);
+-    }
+-
+-    /** No hand is ever quite still, and nothing jumps. */
+-    private static double calm(double by) {
+-        double size = Math.abs(by);
+-        return size > 0.3 ? 0 : by * size / (size + 0.002);
+-    }
+-}
+--- a/src/main/java/demo/sun/Guide.java
++++ b/src/main/java/demo/sun/Guide.java
+@@ -1,309 +0,0 @@
+-package demo.sun;
+-
+-import io.quarkus.runtime.ShutdownEvent;
+-import io.quarkus.runtime.StartupEvent;
+-import jakarta.enterprise.event.Observes;
+-import jakarta.inject.Inject;
+-import jakarta.inject.Singleton;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.util.ArrayList;
+-import java.util.List;
+-import java.util.Optional;
+-import java.util.concurrent.ExecutorService;
+-import java.util.concurrent.Executors;
+-import java.util.function.Consumer;
+-import org.beehive.jitllm.api.CancellationToken;
+-import org.beehive.jitllm.api.GenerationRequest;
+-import org.beehive.jitllm.api.GenerationSession;
+-import org.beehive.jitllm.api.LocalModel;
+-import org.beehive.jitllm.api.LocalModels;
+-import org.beehive.jitllm.api.ModelOptions;
+-import org.beehive.jitllm.api.TextGenerationModel;
+-import org.beehive.jitllm.api.ThinkingMode;
+-import org.beehive.jitllm.runtime.backend.BackendId;
+-import org.eclipse.microprofile.config.inject.ConfigProperty;
+-import org.jboss.logging.Logger;
+-
+-/** Answers questions about the solar system: looks up facts, and lets a language model say them in a few words. It runs in this process, and shares the GPU with the pictures. */
+-@Singleton
+-public class Guide {
+-
+-    /** NONE: nobody has pointed to a model yet. */
+-    enum State {
+-        NONE, LOADING, READY, FAILED
+-    }
+-
+-    /** @param problem why the model did not start, in plain words, or null @param details what jitLLM said, or null @param model its file */
+-    record Status(State state, String problem, String details, String model) {
+-    }
+-
+-    /** @param text a finished sentence, or null @param voice where it can be heard @param world to fly to @param facts what the answer is based on, at the end @param tokens a second */
+-    record Piece(String text, String voice, String world, List<Facts.Fact> facts, String trouble, double tokens) {
+-    }
+-
+-    private static final String RULES = """
+-            You are the narrator of a solar system demo, a warm and calm woman who talks with children and grown-ups. Somebody asks a question, and you get facts for the answer. Your answer is spoken aloud.
+-            Answer the question first, then add one interesting thing if it fits. Two or three short sentences, 50 words at most, in plain words.
+-            Use only the facts you get, the table below, and what was said before. Copy numbers from there, and round long ones. Never invent a number, a name or a date. Never calculate more than a simple comparison.
+-            If the facts do not answer the question, say that you do not know this, and tell something close to it that is in the facts.
+-            If the question is not about space, say kindly that you only know about space, and suggest a question about the solar system.
+-            The facts are for you: never mention facts, a table, a list or a source. No markdown, no lists, no headings, no emojis, no questions back.
+-
+-            """;
+-    private static final int CONTEXT = 8192;
+-    private static final int FULL = 5500; // then a new conversation begins
+-    private static final Logger LOG = Logger.getLogger("Guide");
+-
+-    @ConfigProperty(name = "sun.model")
+-    Optional<String> file;
+-    @Inject
+-    Space space;
+-    @Inject
+-    Voice voice;
+-
+-    private final ExecutorService thread = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("guide").daemon().factory());
+-    private LocalModel model;
+-    private GenerationSession talk;
+-    private Facts facts;
+-    private List<String> before = List.of(); // worlds of the last question and its answer
+-    private volatile CancellationToken stop = new CancellationToken();
+-    private volatile Status status = new Status(State.NONE, null, null, null);
+-
+-    void start(@Observes StartupEvent event) {
+-        if (file.isPresent() && !file.get().isBlank()) {
+-            use(file.get());
+-        }
+-    }
+-
+-    Status status() {
+-        return status;
+-    }
+-
+-    /** Loads a model, in place of the one before. @param file a GGUF file on this computer */
+-    synchronized void use(String file) {
+-        if (status.state == State.LOADING) {
+-            return;
+-        }
+-        stop();
+-        status = new Status(State.LOADING, null, null, null);
+-        thread.submit(() -> {
+-            Path path = null;
+-            try {
+-                while (!space.ready() || space.count() == 0 && space.asteroids().isEmpty()) { // one after the other
+-                    Thread.sleep(200);
+-                }
+-                long begin = System.nanoTime();
+-                path = path(file);
+-                if (Files.isDirectory(path)) {
+-                    status = new Status(State.FAILED, path + " is a folder. Choose the .gguf file in it.", null, null);
+-                    return;
+-                }
+-                if (!Files.isRegularFile(path)) {
+-                    throw new java.nio.file.NoSuchFileException(path.toString());
+-                }
+-                shut();
+-                before = List.of();
+-                facts = space.facts();
+-                open(path);
+-                space.share(true);
+-                var first = new StringBuilder();
+-                write("Facts:\n- Io has volcanoes.\nQuestion: Which moon has volcanoes?", first::append, new CancellationToken()); // reads its instructions, which takes the longest
+-                if (first.chars().noneMatch(Character::isLetter)) {
+-                    throw new IllegalStateException("The model answered a test question with \"" + first.toString().strip() + "\"");
+-                }
+-                var late = new CancellationToken();
+-                var clock = Thread.startVirtualThread(() -> {
+-                    try {
+-                        Thread.sleep(Models.PATIENCE);
+-                        late.cancel();
+-                    } catch (InterruptedException e) { // it answered in time
+-                        return;
+-                    }
+-                });
+-                long asked = System.nanoTime();
+-                write("Facts:\n- Mars has two moons.\nQuestion: How many moons does Mars have? One word.", piece -> { }, late); // as quick as every question from now on
+-                clock.interrupt();
+-                if (System.nanoTime() - asked > Models.PATIENCE.toNanos()) {
+-                    throw new Models.TooSlow();
+-                }
+-                status = new Status(State.READY, null, null, path.getFileName().toString());
+-                LOG.infof("Ready for questions after %.0f s: %s", (System.nanoTime() - begin) / 1e9, path.getFileName());
+-            } catch (Throwable t) {
+-                String why = Models.why(t, path == null ? Path.of(file) : path, Engine.versions().getOrDefault("jitllm", ""));
+-                String details = Models.details(t);
+-                LOG.errorf("No answers: %s\n%s", why, details.indent(11).stripTrailing());
+-                LOG.debug("The model did not start", t);
+-                try {
+-                    shut();
+-                } catch (RuntimeException e) { // what is half open may not close
+-                    LOG.debug("The model did not close", e);
+-                    talk = null;
+-                    model = null;
+-                }
+-                status = new Status(State.FAILED, why, details, null);
+-            } finally {
+-                space.share(false);
+-            }
+-        });
+-    }
+-
+-    /** People paste paths with quotes around them, or the way a terminal writes them. */
+-    static Path path(String text) {
+-        return Path.of(text.strip().replaceAll("^(['\"])(.*)\\1$", "$2").replace("\\ ", " ").replaceFirst("^~(?=[/\\\\])", java.util.regex.Matcher.quoteReplacement(System.getProperty("user.home"))));
+-    }
+-
+-    private void open(Path path) throws Exception {
+-        var gpu = BackendId.of(System.getProperty("os.name").startsWith("Mac") ? "metal" : "cuda");
+-        for (var thinking : new ThinkingMode[] {ThinkingMode.DISABLED, ThinkingMode.DEFAULT}) {
+-            try {
+-                model = LocalModels.load(path, ModelOptions.builder().contextLength(CONTEXT).backend(gpu).thinkingMode(thinking).build());
+-                talk = ((TextGenerationModel) model).newSession();
+-                return;
+-            } catch (IllegalArgumentException e) { // some models cannot think, and do not like to be told not to
+-                if (model != null) {
+-                    model.close();
+-                    model = null;
+-                }
+-                if (thinking == ThinkingMode.DEFAULT) {
+-                    throw e;
+-                }
+-            }
+-        }
+-    }
+-
+-    /** Ends the answer that is being written, if there is one. */
+-    void stop() {
+-        stop.cancel();
+-    }
+-
+-    /** Answers in pieces, each a sentence that can be spoken already. The last one has the facts. */
+-    void ask(String question, Consumer<Piece> to) {
+-        String asked = question.strip().replaceAll("\\s+", " ");
+-        if (status.state != State.READY || asked.isEmpty() || asked.length() > 300) {
+-            to.accept(new Piece(null, null, null, null, status.state != State.READY ? "The language model is not ready yet." : asked.isEmpty() ? "Ask something." : "That question is too long.", 0));
+-            return;
+-        }
+-        stop.cancel(); // a new question is more important
+-        var token = new CancellationToken();
+-        stop = token;
+-        try {
+-            thread.submit(() -> {
+-                if (token.isCancelled()) {
+-                    return;
+-                }
+-                space.share(true);
+-                try {
+-                    answer(asked, to, token);
+-                } catch (RuntimeException e) {
+-                    LOG.warn("No answer: " + e.getMessage());
+-                    LOG.debug("No answer", e);
+-                    to.accept(new Piece(null, null, null, null, "The language model could not answer: " + Models.details(e).lines().reduce((a, b) -> b).orElse("no reason given"), 0));
+-                } finally {
+-                    space.share(false);
+-                }
+-            }).get();
+-        } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+-            throw new IllegalStateException(e);
+-        }
+-    }
+-
+-    /** What may help with this question: where the worlds in it are now, and what is stored about them. */
+-    static List<Facts.Fact> look(Space space, Facts facts, String question, List<String> before) {
+-        var found = new ArrayList<Facts.Fact>();
+-        String small = question.toLowerCase();
+-        if (small.matches(".*\\b(far|distance|where|now|long|light|signal|away|close|closest|reach|travel|today|tonight)\\b.*")) {
+-            var worlds = new java.util.LinkedHashSet<>(space.shipsIn(small));
+-            worlds.addAll(facts.named(question).isEmpty() && worlds.isEmpty() ? before : facts.named(question));
+-            worlds.stream().filter(id -> !id.equals("earth")).limit(2).map(space::whereIs).filter(java.util.Objects::nonNull).forEach(found::add);
+-        }
+-        var weight = facts.weight(question, before);
+-        if (weight != null) {
+-            found.add(weight);
+-        }
+-        found.addAll(facts.find(question, before, 7));
+-        return found;
+-    }
+-
+-    private void answer(String question, Consumer<Piece> to, CancellationToken token) {
+-        var found = look(space, facts, question, before);
+-        var say = new StringBuilder("Facts:\n");
+-        found.forEach(f -> say.append("- ").append(f.text()).append('\n'));
+-        if (found.isEmpty()) {
+-            say.append("- none\n");
+-        }
+-        if (talk.position() > FULL) {
+-            talk.reset();
+-        }
+-        var asked = facts.named(question);
+-        var open = new StringBuilder(); // the sentence that is being written
+-        var all = new StringBuilder();
+-        long[] time = new long[3]; // first and last word, and how many
+-        Consumer<String> sentence = text -> {
+-            String clean = clean(text);
+-            if (!clean.isEmpty() && !token.isCancelled()) {
+-                all.append(clean).append(' ');
+-                to.accept(new Piece(clean, voice.prepare(clean), null, null, null, 0));
+-            }
+-        };
+-        if (!before.isEmpty() && facts.named(question).isEmpty() && Facts.points(question)) {
+-            question += " (They mean " + space.worlds().get(before.getFirst()).name() + ".)";
+-        }
+-        write(say + "Question: " + question, piece -> {
+-            time[1] = System.nanoTime();
+-            time[0] = time[0] == 0 ? time[1] : time[0];
+-            time[2]++;
+-            open.append(piece);
+-            for (int end; (end = end(open)) > 0;) {
+-                sentence.accept(open.substring(0, end));
+-                open.delete(0, end);
+-            }
+-        }, token);
+-        sentence.accept(open.toString());
+-        var named = facts.named(all.toString());
+-        String fly = java.util.stream.Stream.concat(asked.stream(), named.stream()).filter(id -> !id.equals("earth") && !id.equals("sun")).findFirst().orElse(asked.isEmpty() ? null : asked.getFirst());
+-        before = fly == null ? before : List.of(fly);
+-        double rate = time[2] > 1 ? (time[2] - 1) * 1e9 / (time[1] - time[0]) : 0;
+-        LOG.infof("%s %.0f tokens/s", question, rate);
+-        if (!token.isCancelled()) {
+-            to.accept(new Piece(null, null, fly, found, null, rate));
+-        }
+-    }
+-
+-    /** Where the first sentence ends, or 0 if it goes on. A thought of the model is no sentence. */
+-    static int end(CharSequence text) {
+-        String t = text.toString();
+-        if (t.stripLeading().startsWith("<think>")) {
+-            int done = t.indexOf("</think>");
+-            return done < 0 ? 0 : done + 8;
+-        }
+-        var end = java.util.regex.Pattern.compile("(?<!\\b(?:Mr|Dr|St|vs|approx|\\p{L}))[.!?]+[\"”']?\\s").matcher(t);
+-        return end.find() ? end.end() : 0;
+-    }
+-
+-    static String clean(String text) {
+-        return text.replaceAll("(?s)<think>.*?(</think>|$)", "").replaceAll("[*#`_]", "").replaceAll("\\s+", " ").strip();
+-    }
+-
+-    private void write(String say, Consumer<String> piece, CancellationToken token) {
+-        talk.generate(GenerationRequest.builder().systemPrompt(RULES + facts.table()).prompt(say).maxNewTokens(180).temperature(0f).cancellation(token).onEvent(e -> piece.accept(e.text())).build());
+-    }
+-
+-    void close(@Observes ShutdownEvent event) throws Exception {
+-        stop.cancel();
+-        thread.submit(this::shut);
+-        thread.shutdown();
+-        thread.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+-    }
+-
+-    private void shut() {
+-        if (talk != null) {
+-            talk.close();
+-            talk = null;
+-        }
+-        if (model != null) {
+-            model.close();
+-            model = null;
+-        }
+-    }
+-}
+--- a/src/main/java/demo/sun/HandSocket.java
++++ b/src/main/java/demo/sun/HandSocket.java
+@@ -1,117 +0,0 @@
+-package demo.sun;
+-
+-import io.quarkus.websockets.next.OnBinaryMessage;
+-import io.quarkus.websockets.next.OnClose;
+-import io.quarkus.websockets.next.OnTextMessage;
+-import io.quarkus.websockets.next.WebSocket;
+-import io.quarkus.websockets.next.WebSocketConnection;
+-import io.vertx.core.buffer.Buffer;
+-import jakarta.inject.Inject;
+-import jakarta.inject.Singleton;
+-import java.util.ArrayList;
+-import java.util.List;
+-import org.jboss.logging.Logger;
+-import tools.jackson.databind.ObjectMapper;
+-
+-/** Takes the pictures of a camera, one after the other, and says what the hands in them do. No picture is kept, and none leaves this computer. */
+-@Singleton
+-@WebSocket(path = "/hands")
+-public class HandSocket {
+-
+-    private static final Logger LOG = Logger.getLogger("Space");
+-    private static final int MOST = 1280;
+-    private static final String HELLO = "I can see your hands. Move one to look around, and use two to come closer. And if you make a fist, we fly on.";
+-
+-    /** @param soon what takes a moment @param broken why it does not work @param ready for the first picture @param voice where the narrator's greeting can be heard, or null */
+-    public record News(String soon, String broken, boolean ready, String voice) {
+-    }
+-
+-    /** One hand. @param points x and y of 21 points, from 0 to 1 of the picture's width @param fist whether it is closed */
+-    public record Shape(List<Float> points, boolean fist) {
+-    }
+-
+-    /** What the hands in one picture want. @param fist one was made just now */
+-    public record Held(List<Shape> hands, double yaw, double pitch, double zoom, boolean fist, double high) {
+-    }
+-
+-    @Inject
+-    Space space;
+-    @Inject
+-    Voice voice;
+-    @Inject
+-    ObjectMapper json;
+-
+-    private Hands hands; // finds them, once somebody wants that. It and the next two belong to the thread of the GPU
+-    private Grasp grasp = new Grasp();
+-    private long watched; // when the last picture came
+-    private volatile WebSocketConnection page;
+-
+-    /** @param speaks "voice" if the narrator may speak */
+-    @OnTextMessage
+-    void begin(String speaks, WebSocketConnection from) {
+-        page = from;
+-        try {
+-            tell(from, new News("Getting the networks that find hands, 8 MB, only this once", null, false, null));
+-            var files = Hands.files(space.store());
+-            tell(from, new News("TornadoVM compiles the networks for your GPU. Everything stands still for a few seconds.", null, false, null));
+-            space.borrow(() -> {
+-                if (hands == null) {
+-                    var next = new Hands(files[0], files[1]);
+-                    next.warm();
+-                    hands = next;
+-                }
+-                grasp = new Grasp();
+-                return null;
+-            });
+-            tell(from, new News(null, null, true, speaks.equals("voice") ? voice.prepare(HELLO) : null));
+-        } catch (Exception e) {
+-            LOG.error("The hands do not work", e);
+-            tell(from, new News(null, "The hands do not work here: " + (e.getCause() == null ? e : e.getCause()).getMessage(), false, null));
+-        }
+-    }
+-
+-    /** A picture: its width and height with two bytes each, then three bytes for each dot. */
+-    @OnBinaryMessage
+-    void look(Buffer picture, WebSocketConnection from) throws Exception {
+-        int width = picture.length() < 4 ? 0 : picture.getUnsignedShort(0);
+-        int height = width == 0 ? 0 : picture.getUnsignedShort(2);
+-        if (from == page && width > 0 && height > 0 && width <= MOST && height <= MOST && picture.length() == 4 + 3 * width * height) {
+-            byte[] rgb = picture.getBytes(4, picture.length());
+-            tell(from, space.borrow(() -> watch(rgb, width, height)));
+-        }
+-    }
+-
+-    private Held watch(byte[] rgb, int width, int height) {
+-        long now = System.nanoTime();
+-        var found = hands == null ? List.<Hands.Hand>of() : hands.find(rgb, width, height);
+-        var move = grasp.step(found, width, Math.min(0.2, (now - watched) / 1e9));
+-        watched = now;
+-        var shapes = new ArrayList<Shape>();
+-        for (var hand : found) {
+-            var points = new ArrayList<Float>();
+-            for (int p = 0; p < 21; p++) {
+-                points.add((float) (hand.x(p) / width));
+-                points.add((float) (hand.y(p) / width));
+-            }
+-            shapes.add(new Shape(points, Grasp.stretched(hand) == 0));
+-        }
+-        return new Held(shapes, move.yaw(), move.pitch(), move.zoom(), move.fist(), (double) height / width);
+-    }
+-
+-    @OnClose
+-    void end(WebSocketConnection gone) {
+-        if (page == gone) {
+-            page = null;
+-        }
+-    }
+-
+-    private void tell(WebSocketConnection to, Object news) {
+-        if (to.isOpen()) {
+-            try {
+-                to.sendTextAndAwait(json.writeValueAsString(news));
+-            } catch (RuntimeException e) { // the page left just now
+-                LOG.debug("Nobody is there", e);
+-            }
+-        }
+-    }
+-}
+--- a/src/main/java/demo/sun/Hands.java
++++ b/src/main/java/demo/sun/Hands.java
+@@ -1,241 +0,0 @@
+-package demo.sun;
+-
+-import ai.beestream.jitnn.Tensor;
+-import ai.beestream.jitnn.onnx.OnnxModel;
+-import ai.beestream.jitnn.onnx.OnnxSession;
+-import java.io.IOException;
+-import java.nio.file.Path;
+-import java.util.ArrayList;
+-import java.util.LinkedHashMap;
+-import java.util.List;
+-import java.util.Map;
+-
+-/**
+- * Finds hands in a picture. Two networks do it, both on the GPU with jitNN: one looks for palms in the whole picture, the other one
+- * finds 21 points in a small picture of one hand. They are Google's MediaPipe Hands, as ONNX files.
+- */
+-final class Hands implements AutoCloseable {
+-
+-    /** @param points x and y of the 21 points in dots of the picture, and how near each one is @param sure 0 to 1 */
+-    record Hand(float[] points, float sure) {
+-
+-        double x(int point) {
+-            return points[3 * point];
+-        }
+-
+-        double y(int point) {
+-            return points[3 * point + 1];
+-        }
+-
+-        double apart(int a, int b) {
+-            return Math.hypot(x(a) - x(b), y(a) - y(b));
+-        }
+-    }
+-
+-    /** A turned square around a hand. */
+-    private record Square(double x, double y, double side, double angle) {
+-    }
+-
+-    static final int MOST = 2;
+-    private static final int WHOLE = 192;
+-    private static final int ONE = 224;
+-    private static final int[] PALM = {0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18};
+-
+-    private static final String FROM = "https://media.githubusercontent.com/media/opencv/opencv_zoo/56cef36ae45e5a6da7eba01a91631f6d7e955da1/models/";
+-
+-    private final OnnxSession palms;
+-    private final OnnxSession points;
+-    private final float[] whole = new float[3 * WHOLE * WHOLE];
+-    private final float[] one = new float[3 * ONE * ONE];
+-    private final float[] anchors = anchors();
+-    private List<Hand> last = List.of();
+-    private int since; // pictures since the last look at the whole picture
+-
+-    Hands(Path palms, Path points) throws IOException {
+-        this.palms = load(palms);
+-        this.points = load(points);
+-    }
+-
+-    /** The two networks. They are downloaded once, 8 MB. */
+-    static Path[] files(Store store) throws IOException, InterruptedException {
+-        return new Path[] {
+-                store.get("hands/palm.onnx", FROM + "palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx", "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c", n -> { }),
+-                store.get("hands/points.onnx", FROM + "handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx", "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c", n -> { })};
+-    }
+-
+-    /** Uses both networks once, because their kernels are compiled then. */
+-    void warm() {
+-        palms(new byte[3], 1, 1);
+-        points(new byte[3], 1, 1, new Square(0, 0, 1, 0));
+-    }
+-
+-    /** Loads a network, without its constants that have no numbers in them: jitNN 0.3.0 does not take these. */
+-    private static OnnxSession load(Path file) throws IOException {
+-        var model = OnnxModel.load(file);
+-        var graph = model.graph();
+-        var numbers = new LinkedHashMap<>(graph.initializers());
+-        numbers.values().removeIf(t -> t.numel() == 0);
+-        var nodes = graph.nodes().stream().map(n -> new OnnxModel.Node(n.name(), n.opType(), n.domain(),
+-                n.inputs().stream().map(i -> graph.initializers().containsKey(i) && !numbers.containsKey(i) ? "" : i).toList(), n.outputs(), n.attributes())).toList();
+-        return OnnxSession.of(OnnxModel.of(new OnnxModel.Graph(graph.name(), nodes, numbers, graph.inputs(), graph.outputs()), Map.of("", model.opset(""))), false);
+-    }
+-
+-    /** @param rgb three bytes for each dot, row after row */
+-    List<Hand> find(byte[] rgb, int width, int height) {
+-        var squares = new ArrayList<Square>();
+-        for (var hand : last) {
+-            squares.add(around(hand)); // it cannot have gone far
+-        }
+-        if (last.isEmpty() || last.size() < MOST && ++since >= 8) {
+-            since = 0;
+-            for (var square : palms(rgb, width, height)) {
+-                if (squares.size() < MOST && squares.stream().noneMatch(s -> Math.hypot(s.x - square.x, s.y - square.y) < 0.35 * Math.max(s.side, square.side))) {
+-                    squares.add(square);
+-                }
+-            }
+-        }
+-        var found = new ArrayList<Hand>();
+-        for (var square : squares) {
+-            var hand = points(rgb, width, height, square);
+-            if (hand.sure > 0.6 && found.stream().noneMatch(h -> Math.hypot(h.x(9) - hand.x(9), h.y(9) - hand.y(9)) < 0.5 * hand.apart(0, 9))) {
+-                found.add(hand);
+-            }
+-        }
+-        return last = List.copyOf(found);
+-    }
+-
+-    /** The first network sees the whole picture in a square, and says for each of 2,016 places whether a palm is there. */
+-    private List<Square> palms(byte[] rgb, int width, int height) {
+-        double side = Math.max(width, height);
+-        sample(rgb, width, height, new Square(width / 2.0, height / 2.0, side, 0), whole, WHOLE);
+-        var out = palms.run(Map.of(palms.inputNames().getFirst(), Tensor.of(whole, 1, WHOLE, WHOLE, 3)));
+-        float[] scores = null;
+-        float[] boxes = null;
+-        for (var tensor : out.values()) {
+-            float[] values = tensor.toFloatArray();
+-            if (values.length == anchors.length / 2) {
+-                scores = values;
+-            } else {
+-                boxes = values;
+-            }
+-        }
+-        var found = new ArrayList<Square>();
+-        while (found.size() < MOST) {
+-            int best = -1;
+-            for (int i = 0; i < scores.length; i++) {
+-                best = scores[i] > (best < 0 ? 0 : scores[best]) ? i : best; // more than 0 is more likely than not
+-            }
+-            if (best < 0) {
+-                break;
+-            }
+-            int b = 18 * best;
+-            double[] at = new double[18];
+-            for (int i = 0; i < 18; i++) {
+-                double offset = i == 2 || i == 3 ? 0 : anchors[2 * best + i % 2] - 0.5;
+-                at[i] = (boxes[b + i] / WHOLE + offset) * side + (i == 2 || i == 3 ? 0 : i % 2 == 0 ? width / 2.0 : height / 2.0);
+-            }
+-            double angle = Math.atan2(at[8] - at[4], -(at[9] - at[5])); // from the wrist to the middle finger is up
+-            double size = Math.max(at[2], at[3]);
+-            found.add(new Square(at[0] + 0.5 * size * Math.sin(angle), at[1] - 0.5 * size * Math.cos(angle), 2.6 * size, angle));
+-            for (int i = 0; i < scores.length; i++) { // the same palm, seen from the places next to it
+-                double x = (boxes[18 * i] / WHOLE + anchors[2 * i] - 0.5) * side + width / 2.0;
+-                double y = (boxes[18 * i + 1] / WHOLE + anchors[2 * i + 1] - 0.5) * side + height / 2.0;
+-                scores[i] = Math.hypot(x - at[0], y - at[1]) < 0.8 * size ? -100 : scores[i];
+-            }
+-        }
+-        return found;
+-    }
+-
+-    /** The second network sees one hand, always with the fingers up. */
+-    private Hand points(byte[] rgb, int width, int height, Square square) {
+-        sample(rgb, width, height, square, one, ONE);
+-        var out = points.run(Map.of(points.inputNames().getFirst(), Tensor.of(one, 1, ONE, ONE, 3)));
+-        float[] at = out.get(points.outputNames().get(0)).toFloatArray();
+-        float sure = out.get(points.outputNames().get(1)).toFloatArray()[0];
+-        float[] to = new float[63];
+-        double scale = square.side / ONE;
+-        double cos = Math.cos(square.angle) * scale;
+-        double sin = Math.sin(square.angle) * scale;
+-        for (int i = 0; i < 63; i += 3) {
+-            double u = at[i] - ONE / 2.0;
+-            double v = at[i + 1] - ONE / 2.0;
+-            to[i] = (float) (square.x + u * cos - v * sin);
+-            to[i + 1] = (float) (square.y + u * sin + v * cos);
+-            to[i + 2] = (float) (at[i + 2] * scale);
+-        }
+-        return new Hand(to, sure);
+-    }
+-
+-    /** Where the hand will be in the next picture: around the palm, because fingers move too much. */
+-    private static Square around(Hand hand) {
+-        double angle = Math.atan2(hand.x(9) - hand.x(0), -(hand.y(9) - hand.y(0)));
+-        double cos = Math.cos(angle);
+-        double sin = Math.sin(angle);
+-        double left = 1e9;
+-        double right = -1e9;
+-        double top = 1e9;
+-        double bottom = -1e9;
+-        for (int p : PALM) {
+-            double u = hand.x(p) * cos + hand.y(p) * sin;
+-            double v = -hand.x(p) * sin + hand.y(p) * cos;
+-            left = Math.min(left, u);
+-            right = Math.max(right, u);
+-            top = Math.min(top, v);
+-            bottom = Math.max(bottom, v);
+-        }
+-        double size = Math.max(right - left, bottom - top);
+-        double u = (left + right) / 2;
+-        double v = (top + bottom) / 2 - 0.1 * size;
+-        return new Square(u * cos - v * sin, u * sin + v * cos, 2 * size, angle);
+-    }
+-
+-    /** Copies a turned square of the picture into the input of a network. What is outside of the picture is black. */
+-    private static void sample(byte[] rgb, int width, int height, Square square, float[] to, int size) {
+-        double scale = square.side / size;
+-        double cos = Math.cos(square.angle) * scale;
+-        double sin = Math.sin(square.angle) * scale;
+-        for (int j = 0; j < size; j++) {
+-            for (int i = 0; i < size; i++) {
+-                double u = i + 0.5 - size / 2.0;
+-                double v = j + 0.5 - size / 2.0;
+-                double x = square.x + u * cos - v * sin - 0.5;
+-                double y = square.y + u * sin + v * cos - 0.5;
+-                int left = (int) Math.floor(x);
+-                int top = (int) Math.floor(y);
+-                float fx = (float) (x - left);
+-                float fy = (float) (y - top);
+-                for (int c = 0; c < 3; c++) {
+-                    to[3 * (j * size + i) + c] = ((dot(rgb, width, height, left, top, c) * (1 - fx) + dot(rgb, width, height, left + 1, top, c) * fx) * (1 - fy)
+-                            + (dot(rgb, width, height, left, top + 1, c) * (1 - fx) + dot(rgb, width, height, left + 1, top + 1, c) * fx) * fy) / 255;
+-                }
+-            }
+-        }
+-    }
+-
+-    private static int dot(byte[] rgb, int width, int height, int x, int y, int c) {
+-        return x < 0 || y < 0 || x >= width || y >= height ? 0 : rgb[3 * (y * width + x) + c] & 255;
+-    }
+-
+-    /** The places that the first network speaks about: 2 on each square of 8 dots, then 6 on each square of 16. */
+-    private static float[] anchors() {
+-        float[] all = new float[2 * 2016];
+-        int n = 0;
+-        for (int[] grid : new int[][] {{24, 2}, {12, 6}}) {
+-            for (int y = 0; y < grid[0]; y++) {
+-                for (int x = 0; x < grid[0]; x++) {
+-                    for (int i = 0; i < grid[1]; i++) {
+-                        all[n++] = (x + 0.5f) / grid[0];
+-                        all[n++] = (y + 0.5f) / grid[0];
+-                    }
+-                }
+-            }
+-        }
+-        return all;
+-    }
+-
+-    @Override
+-    public void close() {
+-        palms.close();
+-        points.close();
+-    }
+-}
+--- a/src/main/java/demo/sun/Leave.java
++++ b/src/main/java/demo/sun/Leave.java
+@@ -1,49 +0,0 @@
+-package demo.sun;
+-
+-import io.quarkus.runtime.Quarkus;
+-import io.quarkus.runtime.ShutdownEvent;
+-import io.quarkus.runtime.StartupEvent;
+-import io.quarkus.websockets.next.OpenConnections;
+-import jakarta.enterprise.context.ApplicationScoped;
+-import jakarta.enterprise.event.Observes;
+-import jakarta.inject.Inject;
+-
+-/** Ends the demo when its page is closed. Reloading it is no reason to end, and neither is that nobody has opened it yet. KEEP=true keeps it running. */
+-@ApplicationScoped
+-public class Leave {
+-
+-    private static final long PATIENCE = 5_000_000_000L; // ns without a page
+-    private static final long LONGEST = 20_000; // ms for tidying up
+-
+-    @Inject
+-    OpenConnections connections;
+-
+-    void start(@Observes StartupEvent event) {
+-        if (!"true".equals(System.getenv("KEEP"))) {
+-            Thread.ofPlatform().daemon().name("leave").start(this::watch);
+-        }
+-    }
+-
+-    private void watch() {
+-        try {
+-            boolean seen = false;
+-            for (long last = 0; !seen || System.nanoTime() - last < PATIENCE; Thread.sleep(500)) {
+-                if (connections.stream().anyMatch(c -> c.handshakeRequest().path().equals(HereSocket.PATH))) {
+-                    seen = true;
+-                    last = System.nanoTime();
+-                }
+-            }
+-            System.out.println("The page was closed, so the demo ends.");
+-            Quarkus.asyncExit(0);
+-            Thread.sleep(LONGEST);
+-            Runtime.getRuntime().halt(0); // something hangs
+-        } catch (InterruptedException e) {
+-            Thread.currentThread().interrupt();
+-        }
+-    }
+-
+-    /** Also programs that the demo has started end with it. */
+-    void stop(@Observes ShutdownEvent event) {
+-        ProcessHandle.current().descendants().forEach(ProcessHandle::destroy);
+-    }
+-}
+--- a/src/main/java/demo/sun/Lens.java
++++ b/src/main/java/demo/sun/Lens.java
+@@ -4,7 +4,6 @@
+ import uk.ac.manchester.tornado.api.math.TornadoMath;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+-import uk.ac.manchester.tornado.api.types.arrays.LongArray;
+ 
+ /** What runs on the GPU: orbits, and the picture. Everything is seen from the camera, in km, because a float cannot hold a place in the solar system. */
+ final class Lens {
+@@ -16,6 +15,7 @@
+     static final int STEPS = 2048; // pieces of a line
+     static final int DOT = 7;
+     static final int ROCK = 8;
++    static final int TURN = 3; // the place on the orbit in 2000 and how far it goes in a tick, as whole numbers of which the full circle is 2^32, and what is left of that, 2^32 times finer
+     static final int STAR = 6;
+     static final int PARTS = 6; // of a spacecraft that comes apart
+     static final int JEZERO = 6; // the landing site on Mars
+@@ -422,12 +422,16 @@
+     }
+ 
+     /** Solves Kepler's equation for each asteroid and comet, for this moment, and draws it. @param moment ticks of 1/1024 of a day since J2000 @param phase where it was then, the whole circle is 2^64, so that it never overflows @param rate how far in a tick */
+-    static void rocks(KernelContext gpu, FloatArray rocks, LongArray phase, LongArray rate, LongArray moment, FloatArray view, FloatArray depth, IntArray light, int count, int width, int height) {
++    static void rocks(KernelContext gpu, FloatArray rocks, IntArray turns, IntArray moment, FloatArray view, FloatArray depth, IntArray light, int count, int width, int height) {
+         int id = gpu.globalIdx;
+         if (id < count && view.get(18) > 0f) {
+             int at = ROCK * id;
+-            long turn = phase.get(id) + rate.get(id) * moment.get(0);
+-            float mean = (int) (turn >> 32) * (PI / 2147483648f);
++            int now = moment.get(0);
++            int high = now >> 16;
++            int low = now & 0xffff;
++            int rest = turns.get(TURN * id + 2);
++            int slow = (rest >>> 16) * high + ((rest >>> 16) * low >>> 16) + ((rest & 0xffff) * high >> 16); // rest * now / 2^32, without a long: WebGPU has none
++            float mean = (turns.get(TURN * id) + turns.get(TURN * id + 1) * now + slow) * (PI / 2147483648f);
+             float e = rocks.get(at + 6);
+             float a = mean + (mean < 0f ? -0.85f : 0.85f) * e;
+             for (int i = 0; i < 6; i++) {
+--- a/src/main/java/demo/sun/Library.java
++++ b/src/main/java/demo/sun/Library.java
+@@ -3,9 +3,7 @@
+ import jakarta.inject.Inject;
+ import jakarta.inject.Singleton;
+ import jakarta.ws.rs.Consumes;
+-import jakarta.ws.rs.ForbiddenException;
+ import jakarta.ws.rs.GET;
+-import jakarta.ws.rs.HeaderParam;
+ import jakarta.ws.rs.NotFoundException;
+ import jakarta.ws.rs.POST;
+ import jakarta.ws.rs.Path;
+@@ -14,12 +12,9 @@
+ import jakarta.ws.rs.QueryParam;
+ import jakarta.ws.rs.ServiceUnavailableException;
+ import jakarta.ws.rs.core.Response;
+-import jakarta.ws.rs.core.StreamingOutput;
+-import java.io.File;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Map;
+-import tools.jackson.core.type.TypeReference;
+ import tools.jackson.databind.JsonNode;
+ import tools.jackson.databind.ObjectMapper;
+ 
+@@ -64,10 +59,6 @@
+     @Inject
+     Space space;
+     @Inject
+-    Voice voice;
+-    @Inject
+-    Guide guide;
+-    @Inject
+     Music music;
+     @Inject
+     Engine engine;
+@@ -78,14 +69,18 @@
+ 
+     private synchronized Map<String, Photo> photos() {
+         if (photos == null) {
+-            photos = json.readValue(Library.class.getResourceAsStream("/data/photos.json"), new TypeReference<>() { });
++            photos = new java.util.LinkedHashMap<>();
++            for (var p : json.readTree(Library.class.getResourceAsStream("/data/photos.json")).properties()) {
++                var v = p.getValue();
++                photos.put(p.getKey(), new Photo(v.path("title").asString(""), v.path("date").asString(""), v.path("credit").asString(""), v.path("text").asString(""), v.path("file").asString("")));
++            }
+         }
+         return photos;
+     }
+ 
+     private Worlds worlds() {
+         if (!space.ready()) {
+-            throw new ServiceUnavailableException(1L);
++            throw new ServiceUnavailableException();
+         }
+         return space.worlds();
+     }
+@@ -148,49 +143,13 @@
+         return new Leg(c.id(), c.title(), c.when(), c.text(), c.photos().stream().map(this::shown).filter(java.util.Objects::nonNull).toList(), radio, radio ? space.landing(mission).heard + space.landing(mission).seconds(c.from()) : 0, radio ? (c.to() - c.from()) * 86_400 : 0);
+     }
+ 
+-    /** What the crew and Houston said while they landed, as it was recorded. */
+     @GET
+-    @Path("/radio/{mission}")
+-    public Response radio(@PathParam("mission") String id) throws Exception {
+-        worlds();
+-        var landing = space.landing(id);
+-        if (landing == null) {
+-            throw new NotFoundException();
+-        }
+-        String kind = landing.radio.substring(landing.radio.lastIndexOf('.')); // the voices from Mars come with a film
+-        return kept(space.store().get("radio/" + id + kind, landing.radio, landing.sha256, n -> { }).toFile(), kind.equals(".mp4") ? "audio/mp4" : "audio/mpeg");
+-    }
+-
+-    @GET
+     @Path("/find")
+     public List<Space.Found> find(@QueryParam("q") String text) {
+         return space.find(text == null || text.length() > 60 ? "" : text);
+     }
+ 
+     @GET
+-    @Path("/photo/{id}")
+-    @Produces("image/jpeg")
+-    public Response photo(@PathParam("id") String id) throws Exception {
+-        var photo = photos().get(id);
+-        if (photo == null) {
+-            throw new NotFoundException();
+-        }
+-        worlds();
+-        return kept(space.store().get("photos/" + id + ".jpg", photo.file).toFile());
+-    }
+-
+-    @GET
+-    @Path("/voice/{id}")
+-    @Produces("audio/wav")
+-    public Response voice(@PathParam("id") String id) throws Exception {
+-        worlds();
+-        if (!voice.knows(id)) {
+-            throw new NotFoundException();
+-        }
+-        return kept(voice.story(id).toFile());
+-    }
+-
+-    @GET
+     @Path("/music/{name}")
+     @Produces("audio/wav")
+     public Response music(@PathParam("name") String name) throws Exception {
+@@ -198,7 +157,7 @@
+         if (!List.of("tonight", "life").contains(name)) {
+             throw new NotFoundException();
+         }
+-        return kept(music.get(name).toFile());
++        return Response.ok(music.get(name)).build();
+     }
+ 
+     /** The chapters of the Sun's life, and the way of both stars through the diagram of heat and light. */
+@@ -229,14 +188,11 @@
+     record Night(String town, String country, String date, String time) {
+     }
+ 
+-    /** @param voice where the text can be heard, sentence by sentence */
++    /** @param voice the text, sentence by sentence */
+     record Told(Sky.Told sky, String clock, List<String> voice) {
+     }
+ 
+-    private List<String> spoken = List.of(); // about the last sky
+-    private List<String> heard = List.of(); // about the last star
+-
+-    /** @param voice where the text can be heard, sentence by sentence */
++    /** @param voice the text, sentence by sentence */
+     record Tale(String text, List<String> voice) {
+     }
+ 
+@@ -249,11 +205,7 @@
+         if (text.isEmpty()) {
+             throw new NotFoundException();
+         }
+-        synchronized (this) {
+-            heard.forEach(voice::forget);
+-            heard = java.util.Arrays.stream(text.split("(?<=[.!?]) ")).map(voice::prepare).toList();
+-            return new Tale(text, heard);
+-        }
++        return new Tale(text, List.of(text.split("(?<=[.!?]) ")));
+     }
+ 
+ 
+@@ -275,11 +227,7 @@
+             throw new jakarta.ws.rs.BadRequestException();
+         }
+         var told = space.sky().tell(space.worlds(), town, time, now);
+-        synchronized (this) {
+-            spoken.forEach(voice::forget);
+-            spoken = java.util.Arrays.stream(told.text().split("(?<=[.!?]) ")).map(voice::prepare).toList();
+-            return new Told(told, time.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")), spoken);
+-        }
++        return new Told(told, time.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")), List.of(told.text().split("(?<=[.!?]) ")));
+     }
+ 
+     @GET
+@@ -289,97 +237,14 @@
+         return engine.now();
+     }
+ 
+-    record Question(String text) {
++    record Credits(JsonNode all, List<Map<String, String>> maps, List<Map<String, String>> photos) {
+     }
+ 
+-    record Model(String path) {
+-    }
+-
+-    @GET
+-    @Path("/guide")
+-    public Guide.Status guide() {
+-        return guide.status();
+-    }
+-
+-    /** Points to a language model. JSON only, so no other web page can do this. */
+-    @POST
+-    @Path("/guide")
+-    @Consumes("application/json")
+-    public Guide.Status use(Model model) {
+-        guide.use(model.path == null ? "" : model.path);
+-        return guide.status();
+-    }
+-
+-    /** The language models in the usual folders of this computer. */
+-    @GET
+-    @Path("/models")
+-    public List<Models.Found> models(@HeaderParam("Host") String host) {
+-        ours(host);
+-        return Models.found();
+-    }
+-
+-    /** A folder of this computer, to choose a model from. */
+-    @GET
+-    @Path("/folder")
+-    public Response folder(@HeaderParam("Host") String host, @QueryParam("path") String path) {
+-        ours(host);
+-        try {
+-            return Response.ok(Models.look(path)).build();
+-        } catch (java.nio.file.AccessDeniedException e) {
+-            return Response.status(403).build();
+-        } catch (java.io.IOException | java.nio.file.InvalidPathException e) {
+-            return Response.status(404).build();
+-        }
+-    }
+-
+-    /** What is on this computer is only for a page from this computer, and not for one that gave itself its address. */
+-    private static void ours(String host) {
+-        if (host == null || !host.matches("(localhost|127\\.0\\.0\\.1)(:\\d+)?")) {
+-            throw new ForbiddenException();
+-        }
+-    }
+-
+-    /** One line of JSON for each sentence, while the model writes. */
+-    @POST
+-    @Path("/ask")
+-    @Consumes("application/json")
+-    @Produces("application/x-ndjson")
+-    public StreamingOutput ask(Question question) {
+-        worlds();
+-        return out -> guide.ask(question.text == null ? "" : question.text, piece -> {
+-            try {
+-                out.write((json.writeValueAsString(piece) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+-                out.flush();
+-            } catch (java.io.IOException e) { // nobody listens anymore
+-                guide.stop();
+-            }
+-        });
+-    }
+-
+-    @GET
+-    @Path("/said/{id}")
+-    @Produces("audio/wav")
+-    public Response said(@PathParam("id") String id) throws Exception {
+-        byte[] sound = voice.said(id);
+-        if (sound == null) {
+-            throw new NotFoundException();
+-        }
+-        return Response.ok(sound).header("Cache-Control", "no-store").build();
+-    }
+-
+-    private static Response kept(File file, String kind) {
+-        return Response.ok(file, kind).header("Cache-Control", "max-age=86400").build();
+-    }
+-
+-    private static Response kept(File file) {
+-        return Response.ok(file).header("Cache-Control", "max-age=86400").build();
+-    }
+-
+     /** Everybody whose work is in here. The photos and maps come from the lists that the program itself uses, so none can be forgotten. */
+     @GET
+     @Path("/credits")
+-    public JsonNode credits() throws Exception {
+-        var all = (tools.jackson.databind.node.ObjectNode) json.readTree(Library.class.getResourceAsStream("/data/credits.json"));
++    public Credits credits() throws Exception {
++        var all = json.readTree(Library.class.getResourceAsStream("/data/credits.json"));
+         var names = new java.util.HashMap<String, String>();
+         for (String line : Worlds.lines("worlds.txt")) {
+             String[] w = line.split("\\|", -1);
+@@ -390,17 +255,17 @@
+         for (var m : space.missions().all) {
+             m.chapters().forEach(c -> c.photos().forEach(p -> names.putIfAbsent(p, m.name())));
+         }
+-        var maps = all.putArray("maps");
++        var maps = new ArrayList<Map<String, String>>();
+         for (String line : Worlds.lines("maps.txt")) {
+             String[] m = line.split("\\|", -1);
+-            maps.addObject().put("name", m[0]).put("thanks", m[3]);
++            maps.add(Map.of("name", m[0], "thanks", m[3]));
+         }
+-        var shown = all.putArray("photos");
++        var shown = new ArrayList<Map<String, String>>();
+         photos().forEach((id, p) -> {
+             if (names.containsKey(id)) {
+-                shown.addObject().put("id", id).put("world", names.get(id)).put("title", p.title).put("date", p.date).put("credit", p.credit);
++                shown.add(Map.of("id", id, "world", names.get(id), "title", p.title, "date", p.date, "credit", p.credit));
+             }
+         });
+-        return all;
++        return new Credits(all, maps, shown);
+     }
+ }
+--- a/src/main/java/demo/sun/Maps.java
++++ b/src/main/java/demo/sun/Maps.java
+@@ -1,8 +1,13 @@
+ package demo.sun;
+ 
+-import java.awt.RenderingHints;
+ import java.awt.image.BufferedImage;
++import java.io.ByteArrayInputStream;
+ import java.io.IOException;
++import java.net.URI;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse.BodyHandlers;
++import java.time.Duration;
+ import java.time.LocalDate;
+ import java.time.ZoneOffset;
+ import java.util.ArrayList;
+@@ -14,6 +19,7 @@
+ import java.util.function.Consumer;
+ import javax.imageio.ImageIO;
+ import org.jboss.logging.Logger;
++import togo.web.Resources;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+ 
+ /** The surfaces of the worlds, one behind the other in the memory of the GPU, each one also in smaller sizes. */
+@@ -50,7 +56,7 @@
+     private final Map<String, Map1> maps = new HashMap<>();
+     final String day; // of the clouds, or null
+ 
+-    Maps(Store store, Consumer<String> doing) throws Exception {
++    Maps(Consumer<String> doing) throws Exception {
+         var pictures = new HashMap<String, int[]>();
+         var yesterday = LocalDate.now(ZoneOffset.UTC).minusDays(2); // the newest one that is surely complete
+         var jobs = new ArrayList<Callable<Void>>();
+@@ -61,24 +67,20 @@
+             jobs.add(() -> {
+                 boolean today = m[0].equals("earth-today");
+                 try {
+-                    String name = "maps/" + m[0] + (today ? "-" + yesterday : "") + ".jpg";
+-                    boolean here = java.nio.file.Files.exists(store.path(name));
+-                    var file = store.get(name, m[1].replace("{date}", yesterday.toString()));
+-                    var points = read(ImageIO.read(file.toFile()), m[2].equals("gaps"));
++                    byte[] file = today ? ask(m[1].replace("{date}", yesterday.toString())) : Resources.fetch("maps/" + m[0] + ".jpg");
++                    var points = read(ImageIO.read(new ByteArrayInputStream(file)), m[2].equals("gaps"));
+                     synchronized (pictures) {
+                         pictures.put(m[0], points);
+                         done[0]++;
+-                        if (!here) {
+-                            doing.accept("Getting the surfaces of the worlds from NASA and USGS: %d of %d".formatted(done[0], lines.size()));
+-                        }
++                        doing.accept("Getting the surfaces of the worlds: %d of %d".formatted(done[0], lines.size()));
+                     }
+-                } catch (IOException | RuntimeException e) {
++                } catch (IOException | InterruptedException | RuntimeException e) {
+                     LOG.warnf("No map for %s: %s", m[0], e.getMessage()); // it gets one color
+                 }
+                 return null;
+             });
+         }
+-        try (var threads = Executors.newFixedThreadPool(4)) {
++        try (var threads = Executors.newFixedThreadPool(6)) {
+             for (var job : threads.invokeAll(jobs)) {
+                 job.get();
+             }
+@@ -123,18 +125,48 @@
+         if (from == null) {
+             throw new IOException("this is no picture");
+         }
+-        var to = new BufferedImage(WIDE, HIGH, BufferedImage.TYPE_INT_RGB);
+-        var pen = to.createGraphics();
+-        pen.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+-        pen.drawImage(from.getWidth() > 2 * WIDE ? from.getScaledInstance(WIDE, HIGH, java.awt.Image.SCALE_AREA_AVERAGING) : from, 0, 0, WIDE, HIGH, null);
+-        pen.dispose();
+-        int[] points = to.getRGB(0, 0, WIDE, HIGH, null, 0, WIDE);
++        int[] points = from.getWidth() == WIDE && from.getHeight() == HIGH ? from.getRGB(0, 0, WIDE, HIGH, null, 0, WIDE) : smaller(from);
+         for (int i = 0; i < points.length; i++) {
+             int r = points[i] >> 16 & 255, g = points[i] >> 8 & 255, b = points[i] & 255;
+             boolean seen = !gaps || Math.max(r, Math.max(g, b)) > 7 && Math.min(r, Math.min(g, b)) < 250;
+             points[i] = (seen ? 0xff000000 : 0) | b << 16 | g << 8 | r;
+         }
+         return points;
++    }
++
++    /** The clouds are the only picture that does not come with the page. If NASA does not answer soon, the Earth has none. */
++    private static byte[] ask(String address) throws IOException, InterruptedException {
++        var answer = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(address)).timeout(Duration.ofSeconds(8)).build(), BodyHandlers.ofByteArray());
++        if (answer.statusCode() != 200) {
++            throw new IOException("NASA answered " + answer.statusCode());
++        }
++        return answer.body();
++    }
++
++    /** Each point is the mean of the ones that it covers. */
++    private static int[] smaller(BufferedImage from) {
++        int wide = from.getWidth(), high = from.getHeight();
++        double across = (double) wide / WIDE, down = (double) high / HIGH;
++        int[] all = from.getRGB(0, 0, wide, high, null, 0, wide), to = new int[WIDE * HIGH];
++        for (int y = 0; y < HIGH; y++) {
++            double top = y * down, bottom = Math.min(high, top + down);
++            for (int x = 0; x < WIDE; x++) {
++                double left = x * across, right = Math.min(wide, left + across), r = 0, g = 0, b = 0, sum = 0;
++                for (int v = (int) top; v < bottom; v++) {
++                    double h = Math.min(v + 1, bottom) - Math.max(v, top);
++                    for (int u = (int) left; u < right; u++) {
++                        double part = h * (Math.min(u + 1, right) - Math.max(u, left));
++                        int p = all[v * wide + u];
++                        r += part * (p >> 16 & 255);
++                        g += part * (p >> 8 & 255);
++                        b += part * (p & 255);
++                        sum += part;
++                    }
++                }
++                to[y * WIDE + x] = (int) Math.round(r / sum) << 16 | (int) Math.round(g / sum) << 8 | (int) Math.round(b / sum);
++            }
++        }
++        return to;
+     }
+ 
+     /** What a satellite saw. In the polar night it saw nothing: there the ground stays as it is. */
+--- a/src/main/java/demo/sun/Models.java
++++ b/src/main/java/demo/sun/Models.java
+@@ -1,211 +0,0 @@
+-package demo.sun;
+-
+-import java.io.EOFException;
+-import java.io.FileNotFoundException;
+-import java.io.IOException;
+-import java.nio.file.AccessDeniedException;
+-import java.nio.file.FileSystems;
+-import java.nio.file.FileVisitOption;
+-import java.nio.file.FileVisitResult;
+-import java.nio.file.Files;
+-import java.nio.file.NoSuchFileException;
+-import java.nio.file.Path;
+-import java.nio.file.SimpleFileVisitor;
+-import java.nio.file.attribute.BasicFileAttributes;
+-import java.util.ArrayList;
+-import java.util.Comparator;
+-import java.util.LinkedHashMap;
+-import java.util.List;
+-import java.util.Set;
+-import java.util.regex.Pattern;
+-import java.util.stream.StreamSupport;
+-
+-/** The language models on this computer: finds them, shows folders to choose one from, and says in plain words why one does not run. */
+-final class Models {
+-
+-    /** @param folder where it is, with ~ for the home folder @param bytes of all its parts */
+-    record Found(String name, String path, String folder, long bytes) {
+-    }
+-
+-    /** @param up the folder above, or null @param file true if the path is a file, and no folder */
+-    record Folder(String path, String up, boolean file, List<Sub> folders, List<Found> models) {
+-    }
+-
+-    record Sub(String name, String path) {
+-    }
+-
+-    /** For one short answer. */
+-    static final java.time.Duration PATIENCE = java.time.Duration.ofMinutes(1);
+-
+-    /** The model runs, but not in any useful way. */
+-    static final class TooSlow extends RuntimeException {
+-        TooSlow() {
+-            super("A test question of one line had no complete answer after " + PATIENCE.toSeconds() + " seconds");
+-        }
+-    }
+-
+-    private static final Path HOME = Path.of(System.getProperty("user.home"));
+-    /** Where browsers and other programs put models. */
+-    private static final List<String> USUAL = List.of("Downloads", "models", ".jitllm", ".lmstudio/models", ".cache/lm-studio/models", ".cache/huggingface/hub", ".langchain4j/models");
+-    private static final int DEEP = 6;
+-    private static final long LONGEST = 2_000_000_000; // ns to search
+-    private static final Pattern PART = Pattern.compile("(.*)-(\\d{5})-of-(\\d{5})\\.gguf", Pattern.CASE_INSENSITIVE);
+-
+-    private Models() {
+-    }
+-
+-    /** The models in the usual folders, the newest first. */
+-    static List<Found> found() {
+-        return found(USUAL.stream().map(HOME::resolve).toList());
+-    }
+-
+-    static List<Found> found(List<Path> folders) {
+-        long end = System.nanoTime() + LONGEST;
+-        var found = new LinkedHashMap<Path, Long>(); // and when it came
+-        for (var folder : folders) {
+-            try {
+-                Files.walkFileTree(folder, Set.<FileVisitOption>of(), DEEP, new SimpleFileVisitor<>() {
+-                    @Override
+-                    public FileVisitResult visitFile(Path file, BasicFileAttributes about) {
+-                        if (isModel(file)) {
+-                            found.put(file, about.lastModifiedTime().toMillis());
+-                        }
+-                        return System.nanoTime() > end ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+-                    }
+-
+-                    @Override
+-                    public FileVisitResult visitFileFailed(Path file, IOException e) {
+-                        return FileVisitResult.CONTINUE; // not ours to read
+-                    }
+-
+-                    @Override
+-                    public FileVisitResult postVisitDirectory(Path folder, IOException e) {
+-                        return FileVisitResult.CONTINUE;
+-                    }
+-                });
+-            } catch (IOException e) { // this folder is not here
+-                continue;
+-            }
+-        }
+-        return found.entrySet().stream().sorted(java.util.Map.Entry.<Path, Long>comparingByValue().reversed()).map(e -> model(e.getKey())).toList();
+-    }
+-
+-    /** What is in a folder. @param text a path, or nothing for the folder of the downloads */
+-    static Folder look(String text) throws IOException {
+-        Path downloads = HOME.resolve("Downloads");
+-        Path path = text == null || text.isBlank() ? Files.isDirectory(downloads) ? downloads : HOME : Guide.path(text).toAbsolutePath().normalize();
+-        if (Files.isRegularFile(path)) {
+-            return new Folder(path.toString(), null, true, List.of(), List.of());
+-        }
+-        var folders = new ArrayList<Sub>();
+-        var models = new ArrayList<Found>();
+-        try (var all = Files.newDirectoryStream(path)) {
+-            for (var one : all) {
+-                if (isModel(one)) {
+-                    models.add(model(one));
+-                } else if (!one.getFileName().toString().matches("[.$].*") && Files.isDirectory(one)) {
+-                    folders.add(new Sub(one.getFileName().toString(), one.toString()));
+-                }
+-            }
+-        } catch (java.nio.file.DirectoryIteratorException e) {
+-            throw e.getCause();
+-        }
+-        if (path.getParent() == null && FileSystems.getDefault().getSeparator().equals("\\")) { // the other drives of Windows
+-            StreamSupport.stream(FileSystems.getDefault().getRootDirectories().spliterator(), false).filter(r -> !r.equals(path)).forEach(r -> folders.add(new Sub(r.toString(), r.toString())));
+-        }
+-        folders.sort(Comparator.comparing(Sub::name, String.CASE_INSENSITIVE_ORDER));
+-        models.sort(Comparator.comparing(Found::name, String.CASE_INSENSITIVE_ORDER));
+-        return new Folder(path.toString(), path.getParent() == null ? null : path.getParent().toString(), false, folders, models);
+-    }
+-
+-    /** Whether to offer it. Of a model in several files only the first counts. What sees pictures for a model is none itself. */
+-    private static boolean isModel(Path file) {
+-        String name = file.getFileName() == null ? "" : file.getFileName().toString();
+-        var part = PART.matcher(name);
+-        return name.toLowerCase().endsWith(".gguf") && !name.startsWith(".") && !name.toLowerCase().startsWith("mmproj") && (!part.matches() || Integer.parseInt(part.group(2)) == 1) && Files.isRegularFile(file);
+-    }
+-
+-    private static Found model(Path file) {
+-        String name = file.getFileName().toString();
+-        long bytes = size(file);
+-        var part = PART.matcher(name);
+-        if (part.matches()) {
+-            for (int i = 2; i <= Integer.parseInt(part.group(3)); i++) {
+-                bytes += size(file.resolveSibling("%s-%05d-of-%s.gguf".formatted(part.group(1), i, part.group(3))));
+-            }
+-            name = part.group(1);
+-        }
+-        Path folder = file.toAbsolutePath().getParent();
+-        return new Found(name.replaceFirst("(?i)\\.gguf$", ""), file.toAbsolutePath().toString(), folder.startsWith(HOME) ? Path.of("~").resolve(HOME.relativize(folder)).toString() : folder.toString(), bytes);
+-    }
+-
+-    private static long size(Path file) {
+-        try {
+-            return Files.size(file);
+-        } catch (IOException e) {
+-            return 0; // this part is missing, and jitLLM will say so
+-        }
+-    }
+-
+-    /** Why this model does not run, for somebody who has never heard of any of this. @param jitllm its version */
+-    static String why(Throwable trouble, Path file, String jitllm) {
+-        String name = file.getFileName() == null ? file.toString() : file.getFileName().toString();
+-        for (Throwable t = trouble; t != null; t = t.getCause()) {
+-            String kind = t.getClass().getSimpleName();
+-            String said = t.getMessage() == null ? "" : t.getMessage();
+-            if (t instanceof AccessDeniedException) {
+-                return "This program is not allowed to read " + name + ". Check the permissions of the file.";
+-            }
+-            if (said.contains("header.magic")) {
+-                return name + " is not a GGUF model, whatever its name says. Sometimes a browser saves a web page instead of the model. Download it again.";
+-            }
+-            if (t instanceof EOFException || said.contains("past the end of the file")) {
+-                return name + " is not complete. The download probably stopped too early, or is still running. Download it again.";
+-            }
+-            var part = Pattern.compile("load the first part, (.+\\.gguf)").matcher(said);
+-            if (part.find()) {
+-                return name + " is only one part of a model. Choose the first part, " + part.group(1) + ".";
+-            }
+-            if (said.matches("(?s)Part \\d+ of \\d+ not found.*")) {
+-                return "A part of this model is missing: " + said.replaceFirst("(?s)^.*[/\\\\]", "") + ". All its parts have to be in the same folder.";
+-            }
+-            if (t instanceof NoSuchFileException || t instanceof FileNotFoundException) {
+-                return "There is no file " + file + ". Was it moved?";
+-            }
+-            var unknown = Pattern.compile("No model provider recognizes.*general\\.architecture=([^,\\s]+)", Pattern.DOTALL).matcher(said);
+-            if (unknown.find()) {
+-                return "jitLLM " + jitllm + " cannot run this kind of model (" + unknown.group(1) + "). Take one of the recommended models.";
+-            }
+-            var packed = Pattern.compile(" is (\\w+), for which this backend has no device storage").matcher(said);
+-            if (packed.find()) {
+-                return "jitLLM " + jitllm + " cannot run this file on this graphics card, because its numbers are packed as " + packed.group(1) + ". Take another version of the model, or one of the recommended models.";
+-            }
+-            if (t instanceof TooSlow) {
+-                return name + " is much too slow here, probably because it does not fit into the memory for the GPU. " + smaller();
+-            }
+-            if (t instanceof OutOfMemoryError || kind.equals("InsufficientDeviceMemoryException") || kind.equals("DeviceMemoryExhaustedException") || said.contains("OutOfMemory") || said.contains("tornado.device.memory")) {
+-                return "There is not enough memory for " + name + ". " + smaller();
+-            }
+-            if (kind.equals("TornadoBackendNotFound") || kind.equals("TornadoDeviceNotFound")) {
+-                return "jitLLM found no graphics card that it can use.";
+-            }
+-        }
+-        return "jitLLM " + jitllm + " knows " + name + ", but could not run it on this computer. Take one of the recommended models.";
+-    }
+-
+-    private static String smaller() {
+-        return "Take a smaller model, or, if your computer has more memory, start the demo with a higher GPU_MEMORY than " + System.getenv().getOrDefault("GPU_MEMORY", "20GB") + ".";
+-    }
+-
+-    /** What the libraries said themselves, from the outside in, for a report. */
+-    static String details(Throwable trouble) {
+-        var all = new ArrayList<String>();
+-        for (Throwable t = trouble; t != null && all.size() < 6; t = t.getCause()) {
+-            String line = (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()).replaceAll("\u001B?\\[\\d+m", "").strip();
+-            if (all.isEmpty() || !all.getLast().contains(line)) {
+-                all.add(line.length() > 400 ? line.substring(0, 400) + "…" : line);
+-            }
+-        }
+-        return String.join("\n", all);
+-    }
+-}
+--- a/src/main/java/demo/sun/Music.java
++++ b/src/main/java/demo/sun/Music.java
+@@ -2,11 +2,10 @@
+ 
+ import jakarta.inject.Inject;
+ import jakarta.inject.Singleton;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.nio.file.StandardCopyOption;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ import org.jboss.logging.Logger;
+ import uk.ac.manchester.tornado.api.GridScheduler;
+ import uk.ac.manchester.tornado.api.KernelContext;
+@@ -27,6 +26,7 @@
+     static final int RATE = 32_000;
+     private static final int CHORD = 16; // seconds
+     private static final int TEAM = 64;
++    private static final int PART = 8 * RATE; // so many numbers at a time, so that the pictures go on
+     private static final int NOTE = 6; // when it starts and how long it lasts, in samples; how far the wave goes in a sample, the whole wave is 2^32; how loud, left and right, in 1/65536; pad or bell
+     private static final Logger LOG = Logger.getLogger("Voice");
+ 
+@@ -40,6 +40,7 @@
+     Space space;
+ 
+     private volatile String last = "";
++    private final Map<String, byte[]> done = new HashMap<>();
+ 
+     /** @return how long the last piece took to make, or an empty text */
+     String last() {
+@@ -47,32 +48,29 @@
+     }
+ 
+     /** @param name tonight or life */
+-    synchronized Path get(String name) throws Exception {
+-        var file = space.store().path("music/" + name + "-2.wav");
+-        if (Files.exists(file)) {
+-            return file;
++    synchronized byte[] get(String name) throws Exception {
++        var kept = done.get(name);
++        if (kept != null) {
++            return kept;
+         }
+         long begin = System.nanoTime();
+         int[] notes = notes(name.equals("life") ? LIFE : TONIGHT);
+         int samples = CHORD * TONIGHT.length * RATE;
+         var sound = new FloatArray(2 * samples);
+-        space.borrow(() -> {
+-            sing(notes, sound, samples);
+-            return null;
+-        });
++        sing(notes, sound, samples);
+         double gpu = (System.nanoTime() - begin) / 1e6;
+         var out = Sound.wav(samples, 2, RATE);
+-        float[] done = echo(sound, samples);
+-        for (float value : done) {
+-            out.putShort((short) Math.round(value * 32767));
++        float[] loud = echo(sound, samples);
++        for (int i = 0; i < loud.length; i++) {
++            out.putShort((short) Math.round(loud[i] * 32767));
++            if (i % 200_000 == 0) {
++                Thread.sleep(1);
++            }
+         }
+-        Files.createDirectories(file.getParent());
+-        var part = Files.createTempFile(file.getParent(), "music", ".part");
+-        Files.write(part, out.array());
+-        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING);
++        done.put(name, out.array());
+         last = "%d s of music in %.1f s, %.0f ms of it on the GPU".formatted(samples / RATE, (System.nanoTime() - begin) / 1e9, gpu);
+         LOG.infof("%s: %s", name, last);
+-        return file;
++        return out.array();
+     }
+ 
+     static int[] notes(int[][] chords) {
+@@ -113,9 +111,9 @@
+     }
+ 
+     /** Each thread adds up all notes for one ear at one moment. The piece is a circle, so its end fits to its beginning. */
+-    static void add(KernelContext gpu, IntArray notes, FloatArray sound, int count, int samples) {
+-        int id = gpu.globalIdx;
+-        if (id < 2 * samples) {
++    static void add(KernelContext gpu, IntArray notes, IntArray from, FloatArray sound, int count, int samples) {
++        int id = gpu.globalIdx + from.get(0);
++        if (gpu.globalIdx < PART && id < 2 * samples) {
+             int ear = id & 1;
+             int now = id >> 1;
+             float sum = 0f;
+@@ -144,24 +142,38 @@
+                     }
+                 }
+             }
+-            sound.set(id, sum);
++            sound.set(gpu.globalIdx, sum);
+         }
+     }
+ 
+-    private static void sing(int[] notes, FloatArray sound, int samples) throws Exception {
++    private void sing(int[] notes, FloatArray sound, int samples) throws Exception {
+         var all = IntArray.fromArray(notes);
++        var from = new IntArray(1);
++        var part = new FloatArray(PART);
+         var ctx = new KernelContext();
+-        var graph = new TaskGraph("music").transferToDevice(DataTransferMode.FIRST_EXECUTION, all).task("add", Music::add, ctx, all, sound, notes.length / NOTE, samples).transferToHost(DataTransferMode.EVERY_EXECUTION, sound);
+-        var grid = new WorkerGrid1D((2 * samples + TEAM - 1) / TEAM * TEAM);
++        var graph = new TaskGraph("music").transferToDevice(DataTransferMode.FIRST_EXECUTION, all).transferToDevice(DataTransferMode.EVERY_EXECUTION, from).task("add", Music::add, ctx, all, from, part, notes.length / NOTE, samples).transferToHost(DataTransferMode.EVERY_EXECUTION, part);
++        var grid = new WorkerGrid1D((PART + TEAM - 1) / TEAM * TEAM);
+         grid.setLocalWork(TEAM, 1, 1);
+         try (var plan = new TornadoExecutionPlan(graph.snapshot())) {
+-            plan.withGridScheduler(new GridScheduler("music.add", grid)).execute();
++            plan.withGridScheduler(new GridScheduler("music.add", grid));
++            for (int at = 0; at < 2 * samples; at += PART) {
++                int begin = at;
++                space.borrow(() -> {
++                    from.set(0, begin);
++                    plan.execute();
++                    return null;
++                });
++                for (int i = 0; i < Math.min(PART, 2 * samples - at); i++) {
++                    sound.set(at + i, part.get(i));
++                }
++                Thread.sleep(15);
++            }
+             plan.freeDeviceMemory();
+         }
+     }
+ 
+     /** A large hall: eight echoes that feed each other. It runs around twice, so that the end echoes into the beginning. */
+-    static float[] echo(FloatArray sound, int samples) {
++    static float[] echo(FloatArray sound, int samples) throws InterruptedException {
+         int[] far = {1867, 2203, 2539, 2903, 3259, 3643, 4001, 4421};
+         var lines = new float[8][];
+         for (int i = 0; i < 8; i++) {
+@@ -173,6 +185,9 @@
+         float most = 1e-6f;
+         for (int round = 0; round < 2; round++) {
+             for (int s = 0; s < samples; s++) {
++                if (s % 32_000 == 0) {
++                    Thread.sleep(1); // the pictures want to go on
++                }
+                 float left = sound.get(2 * s), right = sound.get(2 * s + 1), sum = 0;
+                 for (int i = 0; i < 8; i++) {
+                     float value = lines[i][(s + round * samples) % far[i]];
+--- a/src/main/java/demo/sun/Rocks.java
++++ b/src/main/java/demo/sun/Rocks.java
+@@ -1,180 +1,115 @@
+ package demo.sun;
+ 
+-import java.io.BufferedInputStream;
+-import java.io.BufferedOutputStream;
+-import java.io.DataInputStream;
+-import java.io.DataOutputStream;
+-import java.io.IOException;
+ import java.nio.charset.StandardCharsets;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.nio.file.StandardCopyOption;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.function.Consumer;
+-import tools.jackson.core.JsonToken;
+-import tools.jackson.core.json.JsonFactory;
++import togo.web.Resources;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+-import uk.ac.manchester.tornado.api.types.arrays.LongArray;
++import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+ 
+-/** Every asteroid and comet that JPL knows and that goes around the Sun. */
++/** Every asteroid and comet that JPL knows and that goes around the Sun. Their orbits are rounded a little, so that the file is small: today that moves a typical one by about 500 km. */
+ final class Rocks {
+ 
+-    private static final String FROM = "https://ssd-api.jpl.nasa.gov/sbdb_query.api?fields=pdes,name,class,H,e,q,i,om,w,ma,epoch,tp&full-prec=1";
+     private static final double TICKS = 1024; // in a day
+-    private static final double CIRCLE = 0x1p64;
+-    private static final int NUMBERS = 8; // for each: perihelion distance, e, i, node, w, M, epoch, H
++    private static final double CIRCLE = 0x1p32;
++    private static final int SIZE = 23; // bytes for each: a (float), e, i, node, peri (3 bytes each, as a part of 1 or of the circle), where it was at J2000 (4, a part of the circle), H (2, hundredths), kind
+ 
+-    private final double[] orbits;
++    private final byte[] data;
+     private final byte[] names; // "number name" of each, one line each
+     private final int[] lines; // where they start
+-    private final byte[] kinds;
+     final int count;
+-    final int skipped;
+ 
+-    private Rocks(int count, int skipped, double[] orbits, byte[] kinds, byte[] names) {
+-        this.count = count;
+-        this.skipped = skipped;
+-        this.orbits = orbits;
+-        this.kinds = kinds;
++    private Rocks(byte[] data, byte[] names) {
++        this.data = data;
+         this.names = names;
++        count = data.length / SIZE;
+         lines = new int[count + 1];
+         int at = 0;
+-        for (int i = 0; i < names.length; i++) {
++        for (int i = 0; i < names.length && at < count; i++) {
+             if (names[i] == '\n') {
+                 lines[++at] = i + 1;
+             }
+         }
+     }
+ 
+-    static Rocks get(Store store, Consumer<String> doing) throws Exception {
+-        var small = store.path("asteroids.bin");
+-        if (!Files.exists(small)) {
+-            long[] told = {0};
+-            var json = store.get("asteroids.json", FROM, null, n -> {
+-                if (n - told[0] > 5_000_000) {
+-                    told[0] = n;
+-                    doing.accept("Getting all asteroids from JPL, only this once: %,d MB of about 310".formatted(n / 1_000_000));
+-                }
+-            });
+-            doing.accept("Reading the asteroids");
+-            pack(json, small);
+-            Files.delete(json);
+-        }
+-        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(small), 1 << 20))) {
+-            int count = in.readInt();
+-            int skipped = in.readInt();
+-            var orbits = new double[count * NUMBERS];
+-            var bytes = java.nio.ByteBuffer.wrap(in.readNBytes(orbits.length * 8));
+-            bytes.asDoubleBuffer().get(orbits);
+-            byte[] kinds = in.readNBytes(count);
+-            return new Rocks(count, skipped, orbits, kinds, in.readNBytes(in.readInt()));
+-        }
++    static Rocks get(Consumer<String> doing) {
++        long[] told = {0};
++        byte[] data = Resources.fetch("asteroids/orbits.bin", n -> {
++            if (n - told[0] > 1_000_000) {
++                told[0] = n;
++                doing.accept("Getting all asteroids: %d MB of 37".formatted(n / 1_000_000));
++            }
++        });
++        return new Rocks(data, Resources.fetch("asteroids/names.bin", n -> { }));
+     }
+ 
+-    /** From JPL's text to numbers. The ones that will never come back are left out: they have no ellipse. */
+-    private static void pack(Path json, Path to) throws IOException {
+-        var orbits = new ArrayList<double[]>();
+-        var kinds = new java.io.ByteArrayOutputStream();
+-        var names = new java.io.ByteArrayOutputStream();
+-        int skipped = 0;
+-        try (var in = new JsonFactory().createParser(tools.jackson.core.ObjectReadContext.empty(), json)) {
+-            while (!"data".equals(in.currentName()) || in.currentToken() != JsonToken.START_ARRAY) {
+-                if (in.nextToken() == null) {
+-                    throw new IOException("JPL's answer has no asteroids in it");
+-                }
+-            }
+-            var c = new String[12];
+-            while (in.nextToken() == JsonToken.START_ARRAY) {
+-                for (int k = 0; k < 12; k++) {
+-                    in.nextToken();
+-                    c[k] = in.currentToken() == JsonToken.VALUE_NULL ? null : in.getString();
+-                }
+-                in.nextToken();
+-                double e = number(c[4]), q = number(c[5]), epoch = number(c[10]);
+-                double mean = number(c[9]);
+-                if (Double.isNaN(mean) && e < 1) {
+-                    mean = Math.toDegrees(Small.pace(q / (1 - e)) * (epoch - number(c[11])));
+-                }
+-                if (!(e < 0.9999) || Double.isNaN(mean + q + number(c[6]) + number(c[7]) + number(c[8]))) {
+-                    skipped++;
+-                    continue;
+-                }
+-                orbits.add(new double[] {q, e, number(c[6]), number(c[7]), number(c[8]), mean, epoch, number(c[3])});
+-                kinds.write(switch (c[2] == null ? "" : c[2]) {
+-                    case "APO", "ATE", "AMO", "IEO" -> 1;
+-                    case "TJN" -> 2;
+-                    case "TNO", "CEN" -> 3;
+-                    case "COM", "HTC", "JFC", "JFc", "ETc", "CTc", "PAR", "HYP" -> 4;
+-                    default -> 0;
+-                });
+-                names.writeBytes((c[1] == null ? c[0] : c[0] + " " + c[1]).replace('\n', ' ').getBytes(StandardCharsets.UTF_8));
+-                names.write('\n');
+-            }
+-        }
+-        var part = to.resolveSibling("asteroids.bin.part");
+-        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(part), 1 << 20))) {
+-            out.writeInt(orbits.size());
+-            out.writeInt(skipped);
+-            for (var o : orbits) {
+-                for (double x : o) {
+-                    out.writeDouble(x);
+-                }
+-            }
+-            kinds.writeTo(out);
+-            out.writeInt(names.size());
+-            names.writeTo(out);
+-        }
+-        Files.move(part, to, StandardCopyOption.REPLACE_EXISTING);
++    private int four(int at) {
++        return three(at) | data[at + 3] << 24;
+     }
+ 
+-    private static double number(String text) {
+-        return text == null ? Double.NaN : Double.parseDouble(text);
++    private int three(int at) {
++        return data[at] & 255 | (data[at + 1] & 255) << 8 | (data[at + 2] & 255) << 16;
+     }
+ 
+-    /** What the GPU wants to know. The place on the orbit is a whole number of which the full circle is 2^64: it goes around by itself, and stays exact for thousands of years. */
+-    void fill(FloatArray rocks, LongArray phase, LongArray rate) {
+-        java.util.stream.IntStream.range(0, count).parallel().forEach(id -> {
+-            var orbit = orbit(id);
+-            var path = orbit.path(Orbit.J2000);
+-            for (int k = 0; k < 3; k++) {
+-                rocks.set(Lens.ROCK * id + k, (float) path.p()[k]);
+-                rocks.set(Lens.ROCK * id + 3 + k, (float) path.q()[k]);
++    private double angle(int at) {
++        return three(at) * (2 * Math.PI / 0x1p24);
++    }
++
++    /** What the GPU wants to know. The place on the orbit is a whole number of which the full circle is 2^32: it goes around by itself. */
++    void fill(FloatArray paths, IntArray turns) throws InterruptedException {
++        for (int id = 0; id < count; id++) {
++            if (id % 20_000 == 0) {
++                Thread.sleep(1); // the pictures want to go on
+             }
+-            rocks.set(Lens.ROCK * id + 6, (float) orbit.e());
+-            double h = orbits[id * NUMBERS + 7];
++            int from = id * SIZE, path = id * Lens.ROCK, turn = id * Lens.TURN;
++            double a = Float.intBitsToFloat(four(from)), e = three(from + 4) / 0x1p24, i = angle(from + 7), o = angle(from + 10), w = angle(from + 13);
++            double b = a * Math.sqrt(1 - e * e);
++            double cw = Math.cos(w), sw = Math.sin(w), co = Math.cos(o), so = Math.sin(o), ci = Math.cos(i), si = Math.sin(i);
++            paths.set(path, (float) (a * (cw * co - sw * so * ci)));
++            paths.set(path + 1, (float) (a * (cw * so + sw * co * ci)));
++            paths.set(path + 2, (float) (a * sw * si));
++            paths.set(path + 3, (float) (b * (-sw * co - cw * so * ci)));
++            paths.set(path + 4, (float) (b * (-sw * so + cw * co * ci)));
++            paths.set(path + 5, (float) (b * cw * si));
++            paths.set(path + 6, (float) e);
++            double h = magnitude(id);
+             int bright = (int) Math.clamp(Double.isNaN(h) ? 4 : (21 - h) * 1.6, 0, 40);
+-            rocks.set(Lens.ROCK * id + 7, bright << 3 | kinds[id]);
+-            double turns = (orbit.m0() + orbit.n() * (Orbit.J2000 - orbit.epoch())) / (2 * Math.PI);
+-            turns -= Math.rint(turns);
+-            phase.set(id, (long) (turns * CIRCLE));
+-            rate.set(id, (long) (orbit.n() / (2 * Math.PI) / TICKS * CIRCLE));
+-        });
++            paths.set(path + 7, bright << 3 | kind(id));
++            double rate = Small.pace(a) / (2 * Math.PI) / TICKS * CIRCLE;
++            double rest = (rate - Math.floor(rate)) * CIRCLE;
++            turns.set(turn, four(from + 16));
++            turns.set(turn + 1, (int) Math.floor(rate));
++            turns.set(turn + 2, (int) (rest >= CIRCLE / 2 ? rest - CIRCLE : rest));
++        }
+     }
+ 
+-    static long ticks(double jd) {
+-        return Math.round((jd - Orbit.J2000) * TICKS);
++    static int ticks(double jd) {
++        return (int) Math.round((jd - Orbit.J2000) * TICKS);
+     }
+ 
+     Orbit orbit(int id) {
+-        int k = id * NUMBERS;
+-        return Small.orbit(orbits[k], orbits[k + 1], orbits[k + 2], orbits[k + 3], orbits[k + 4], orbits[k + 5], orbits[k + 6]);
++        int at = id * SIZE;
++        double a = Float.intBitsToFloat(four(at));
++        return new Orbit(a, three(at + 4) / 0x1p24, angle(at + 7), angle(at + 10), angle(at + 13), four(at + 16) * (2 * Math.PI / CIRCLE), Small.pace(a), Orbit.J2000, 0, 0, 0, 0, 0, Orbit.ECLIPTIC);
+     }
+ 
+     /** How bright it is, as astronomers write it, or NaN. */
+     double magnitude(int id) {
+-        return orbits[id * NUMBERS + 7];
++        int at = id * SIZE + 20;
++        short h = (short) (data[at] & 255 | data[at + 1] << 8);
++        return h == Short.MIN_VALUE ? Double.NaN : h / 100.0;
+     }
+ 
++    int kind(int id) {
++        return data[id * SIZE + 22];
++    }
++
+     String name(int id) {
+         return new String(names, lines[id], lines[id + 1] - lines[id] - 1, StandardCharsets.UTF_8);
+     }
+ 
+-    int kind(int id) {
+-        return kinds[id];
+-    }
+-
+     /** The first ones whose number or name starts like this, whole words first. */
+     List<Integer> find(String text, int most) {
+         byte[] want = text.strip().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+@@ -209,10 +144,5 @@
+ 
+     private static byte lower(byte b) {
+         return b >= 'A' && b <= 'Z' ? (byte) (b + 32) : b;
+-    }
+-
+-    /** For tests: the one with exactly this number. */
+-    int byNumber(String number) {
+-        return find(number, 50).stream().filter(id -> name(id).split(" ")[0].equals(number)).findFirst().orElse(-1);
+     }
+ }
+--- a/src/main/java/demo/sun/Sounds.java
++++ b/src/main/java/demo/sun/Sounds.java
+@@ -1,285 +0,0 @@
+-package demo.sun;
+-
+-import java.io.BufferedReader;
+-import java.io.IOException;
+-import java.io.InputStreamReader;
+-import java.nio.charset.StandardCharsets;
+-import java.util.ArrayList;
+-import java.util.HashMap;
+-import java.util.List;
+-import java.util.Map;
+-import java.util.regex.Pattern;
+-import java.util.zip.GZIPInputStream;
+-
+-/** How English words sound, for what the narrator says freely. The dictionary and most rules come from Misaki, which the voice was trained with. */
+-final class Sounds {
+-
+-    /** @param end how it sounds before a pause, or the same */
+-    private record Word(String sound, String end) {
+-    }
+-
+-    private static final String VOWELS = "AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ", BEFORE_T = "AIOWYiuæɑəɛɪɹʊʌ";
+-    private static final int BREATH = 190; // sounds that are said without a pause
+-    private static final Pattern PIECE = Pattern.compile("[\\p{L}]+(?:'\\p{L}+)*'?|[.,!?;:—…]|\\S");
+-    private static final String[] ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+-    private static final String[] TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+-    private static final Map<String, String> ORDINALS = Map.of("one", "first", "two", "second", "three", "third", "five", "fifth", "eight", "eighth", "nine", "ninth", "twelve", "twelfth");
+-    /** Names that the dictionary does not know. The same as in scripts/speak.py, and some more. */
+-    private static final Map<String, String> NAMES = Map.ofEntries(Map.entry("neil", "nˈil"), Map.entry("armstrong", "ˈɑɹmstɹˌɔŋ"), Map.entry("conrad", "kˈɑnɹæd"), Map.entry("gordon", "ɡˈɔɹdᵊn"), Map.entry("shepard", "ʃˈɛpəɹd"), Map.entry("mauro", "mˈWɹO"), Map.entry("irwin", "ˈɜɹwɪn"), Map.entry("hadley", "hˈædli"), Map.entry("mattingly", "mˈæTɪŋli"), Map.entry("cernan", "sˈɜɹnən"), Map.entry("ronald", "ɹˈɑnᵊld"), Map.entry("evans", "ˈɛvənz"), Map.entry("schmitt", "ʃmˈɪt"),
+-            Map.entry("cassini", "kəsˈini"), Map.entry("huygens", "hˈIɡənz"), Map.entry("halley", "hˈæli"), Map.entry("herschel", "hˈɜɹʃəl"), Map.entry("bennu", "bˈɛnu"),
+-            Map.entry("chasma", "kˈæzmə"), Map.entry("haumea", "hWmˈAə"), Map.entry("makemake", "mˌɑkAmˈɑkA"), Map.entry("arrokoth", "ˈæɹəkˌɑθ"), Map.entry("philae", "fˈIli"), Map.entry("nasa", "nˈæsə"), Map.entry("esa", "ˈisə"), Map.entry("soho", "sˈOhˌO"),
+-            Map.entry("osiris", "OsˈIɹᵻs"), Map.entry("rex", "ɹˈɛks"), Map.entry("churyumov", "ʧuɹjˈumɔf"), Map.entry("gerasimenko", "ɡˌɛɹəsᵻmˈɛŋkO"));
+-
+-    private final Map<String, Word> words = new HashMap<>(400_000);
+-
+-    Sounds() {
+-        try (var in = new BufferedReader(new InputStreamReader(new GZIPInputStream(Sounds.class.getResourceAsStream("/data/sounds.txt.gz")), StandardCharsets.UTF_8))) {
+-            for (String line; (line = in.readLine()) != null;) {
+-                String[] w = line.split("\t");
+-                words.put(w[0], new Word(w[1], w.length > 2 ? w[2] : w[1]));
+-            }
+-        } catch (IOException e) {
+-            throw new java.io.UncheckedIOException(e);
+-        }
+-        for (String known : List.copyOf(words.keySet())) { // at the beginning of a sentence too, and the other way round
+-            String small = known.toLowerCase(), big = known.substring(0, 1).toUpperCase() + small.substring(1);
+-            if (known.length() > 1 && known.equals(small)) {
+-                words.putIfAbsent(big, words.get(known));
+-            } else if (known.length() > 1 && known.equals(big)) {
+-                words.putIfAbsent(small, words.get(known));
+-            }
+-        }
+-    }
+-
+-    /** @return how it sounds, one breath after the other */
+-    List<String> breaths(String text) {
+-        var all = new ArrayList<String>();
+-        var breath = new StringBuilder();
+-        for (String sentence : plain(text).split("(?<=[.!?]) +")) {
+-            String sound = sentence(sentence);
+-            if (!breath.isEmpty() && breath.length() + sound.length() > BREATH) {
+-                all.add(breath.toString());
+-                breath.setLength(0);
+-            }
+-            breath.append(breath.isEmpty() ? "" : " ").append(sound, 0, Math.min(sound.length(), 480)); // the network can take 510
+-        }
+-        if (!breath.isEmpty()) {
+-            all.add(breath.toString());
+-        }
+-        return all;
+-    }
+-
+-    private String sentence(String text) {
+-        var pieces = PIECE.matcher(text).results().toList();
+-        var said = new String[pieces.size()];
+-        String next = ""; // what comes after it, empty for a pause
+-        for (int i = said.length - 1; i >= 0; i--) {
+-            String word = pieces.get(i).group();
+-            boolean mark = !Character.isLetter(word.charAt(0));
+-            said[i] = mark ? ".,!?;:—…".contains(word) ? word : "" : word(word, next, i + 1 < said.length ? pieces.get(i + 1).group() : "");
+-            if (!said[i].isEmpty()) {
+-                next = mark ? "" : said[i];
+-            }
+-        }
+-        var line = new StringBuilder();
+-        for (int i = 0; i < said.length; i++) {
+-            boolean gap = i > 0 && pieces.get(i).start() > pieces.get(i - 1).end();
+-            line.append(gap && !line.isEmpty() && line.charAt(line.length() - 1) != ' ' && !said[i].isEmpty() ? " " : "").append(said[i]);
+-        }
+-        return line.toString().strip();
+-    }
+-
+-    private String word(String word, String next, String follows) {
+-        boolean pause = next.isEmpty(), vowel = !pause && next.chars().filter(c -> c != 'ˈ' && c != 'ˌ').limit(1).anyMatch(c -> VOWELS.indexOf(c) >= 0 || c == 'ɐ');
+-        String small = word.toLowerCase();
+-        switch (small) {
+-            case "a": return "ɐ";
+-            case "an": return "ɐn";
+-            case "i": return "ˌI";
+-            case "the": return vowel ? "ði" : "ðə";
+-            case "to": return pause ? "tˈu" : vowel ? "tʊ" : "tə";
+-            case "in": return pause ? "ˈɪn" : "ɪn";
+-            case "used": if (follows.equals("to")) {
+-                return "jˈust";
+-            }
+-            default:
+-        }
+-        String sound = known(word, pause);
+-        if (sound == null) {
+-            sound = ending(small, pause);
+-        }
+-        if (sound == null && word.length() < 6 && word.equals(word.toUpperCase())) {
+-            sound = letters(word);
+-        }
+-        if (sound == null) {
+-            sound = guess(small);
+-        }
+-        return !word.equals(small) && !sound.contains("ˈ") && !sound.contains("ˌ") ? stressed(sound, 'ˌ') : sound;
+-    }
+-
+-    private String known(String word, boolean pause) {
+-        String name = NAMES.get(word.toLowerCase());
+-        if (name != null) {
+-            return name;
+-        }
+-        var found = words.get(word);
+-        if (found == null) {
+-            found = words.get(word.toLowerCase());
+-        }
+-        return found == null ? null : pause ? found.end : found.sound;
+-    }
+-
+-    /** -s, -ed and -ing. */
+-    private String ending(String word, boolean pause) {
+-        String stem = null;
+-        if (word.endsWith("s") && word.length() > 2) {
+-            stem = word.endsWith("s'") ? known(word.substring(0, word.length() - 1), pause) : null;
+-            if (stem != null) {
+-                return stem;
+-            }
+-            for (String base : new String[] {word.replaceFirst("'?s'?$", ""), word.replaceFirst("ies$", "y"), word.replaceFirst("es$", "")}) {
+-                stem = stem == null && !base.equals(word) ? known(base, pause) : stem;
+-            }
+-            if (stem != null) {
+-                char last = stem.charAt(stem.length() - 1);
+-                return stem + ("ptkfθ".indexOf(last) >= 0 ? "s" : "szʃʒʧʤ".indexOf(last) >= 0 ? "ᵻz" : "z");
+-            }
+-            if (word.endsWith("'s")) {
+-                stem = guess(word.substring(0, word.length() - 2));
+-                return stem + "z";
+-            }
+-        } else if (word.endsWith("ed") && word.length() > 4) {
+-            stem = base(word.substring(0, word.length() - 2), pause);
+-            if (stem != null) {
+-                char last = stem.charAt(stem.length() - 1);
+-                return "pkfθʃsʧ".indexOf(last) >= 0 ? stem + "t" : last == 'd' ? stem + "ᵻd" : last == 't' || last == 'T' ? soft(stem) + "ᵻd" : stem + "d";
+-            }
+-        } else if (word.endsWith("ing") && word.length() > 5) {
+-            stem = base(word.substring(0, word.length() - 3), pause);
+-            return stem == null ? null : soft(stem) + "ɪŋ";
+-        }
+-        return null;
+-    }
+-
+-    private String base(String cut, boolean pause) {
+-        String stem = known(cut, pause);
+-        stem = stem == null ? known(cut + "e", pause) : stem;
+-        int n = cut.length();
+-        return stem == null && n > 3 && cut.charAt(n - 1) == cut.charAt(n - 2) ? known(cut.substring(0, n - 1), pause) : stem;
+-    }
+-
+-    /** Americans say the T of "sitting" nearly like a D. */
+-    private static String soft(String stem) {
+-        int n = stem.length();
+-        return n > 1 && stem.charAt(n - 1) == 't' && BEFORE_T.indexOf(stem.charAt(n - 2)) >= 0 ? stem.substring(0, n - 1) + "T" : stem;
+-    }
+-
+-    private String letters(String word) {
+-        var all = new StringBuilder();
+-        for (char c : word.toUpperCase().toCharArray()) {
+-            var letter = words.get(String.valueOf(c));
+-            all.append(letter == null ? "" : letter.sound.replace("ˈ", "ˌ"));
+-        }
+-        int last = all.lastIndexOf("ˌ");
+-        return last < 0 ? all.toString() : all.replace(last, last + 1, "ˈ").toString();
+-    }
+-
+-    private static final String[][] SPELLED = {{"tion", "ʃən"}, {"sch", "sk"}, {"igh", "I"}, {"ch", "k"}, {"sh", "ʃ"}, {"th", "θ"}, {"ph", "f"}, {"ck", "k"}, {"qu", "kw"}, {"ng", "ŋ"}, {"gh", "ɡ"}, {"wh", "w"}, {"ee", "i"}, {"ea", "i"}, {"oo", "u"}, {"ou", "W"}, {"ow", "O"},
+-        {"ai", "A"}, {"ay", "A"}, {"ei", "A"}, {"ey", "A"}, {"ae", "i"}, {"oi", "Y"}, {"oy", "Y"}, {"au", "ɔ"}, {"aw", "ɔ"}, {"ar", "ɑɹ"}, {"er", "əɹ"}, {"ir", "ɪɹ"}, {"or", "ɔɹ"}, {"ur", "ɜɹ"}, {"ce", "sɛ"}, {"ci", "sɪ"}, {"a", "ɑ"}, {"b", "b"}, {"c", "k"},
+-        {"d", "d"}, {"e", "ɛ"}, {"f", "f"}, {"g", "ɡ"}, {"h", "h"}, {"i", "ɪ"}, {"j", "ʤ"}, {"k", "k"}, {"l", "l"}, {"m", "m"}, {"n", "n"}, {"o", "O"}, {"p", "p"}, {"q", "k"}, {"r", "ɹ"}, {"s", "s"}, {"t", "t"}, {"u", "u"}, {"v", "v"}, {"w", "w"}, {"x", "ks"}, {"y", "i"}, {"z", "z"}};
+-
+-    /** For names of small moons, which come from all languages: as it is written, and strongest at the last vowel but one. */
+-    static String guess(String word) {
+-        String rest = java.text.Normalizer.normalize(word.toLowerCase(), java.text.Normalizer.Form.NFD).replaceAll("[^a-z]", "").replaceAll("([b-df-hj-np-tv-z])\\1", "$1");
+-        rest = rest.length() > 4 ? rest.replaceFirst("(?<=[^aeiou])e$", "") : rest;
+-        var sound = new StringBuilder();
+-        var vowels = new ArrayList<Integer>();
+-        while (!rest.isEmpty()) {
+-            for (String[] s : SPELLED) {
+-                if (rest.startsWith(s[0])) {
+-                    for (int i = 0; i < s[1].length(); i++) {
+-                        if (VOWELS.indexOf(s[1].charAt(i)) >= 0) {
+-                            vowels.add(sound.length() + i);
+-                        }
+-                    }
+-                    sound.append(s[1]);
+-                    rest = rest.substring(s[0].length());
+-                    break;
+-                }
+-            }
+-        }
+-        if (!vowels.isEmpty()) {
+-            if (vowels.size() > 1 && vowels.getLast() == sound.length() - 1 && sound.charAt(sound.length() - 1) == 'ɑ') {
+-                sound.setCharAt(sound.length() - 1, 'ə');
+-            }
+-            sound.insert(vowels.get(Math.max(0, vowels.size() - 2)), "ˈ");
+-        }
+-        return sound.toString();
+-    }
+-
+-    private static String stressed(String sound, char how) {
+-        for (int i = 0; i < sound.length(); i++) {
+-            if (VOWELS.indexOf(sound.charAt(i)) >= 0) {
+-                return sound.substring(0, i) + how + sound.substring(i);
+-            }
+-        }
+-        return sound;
+-    }
+-
+-    // ---- numbers
+-
+-    private static final String[][] UNITS = {{"km/h", "kilometers per hour"}, {"km/s", "kilometers per second"}, {"m/s2", "meters per second squared"}, {"m/s²", "meters per second squared"}, {"km", "kilometers"}, {"cm", "centimeters"}, {"mm", "millimeters"}, {"kg", "kilograms"},
+-        {"°C", "degrees Celsius"}, {"° C", "degrees Celsius"}, {"°F", "degrees Fahrenheit"}, {"°", "degrees"}, {"%", "percent"}, {"AU", "astronomical units"}, {"K", "kelvin"}, {"m", "meters"}};
+-    private static final Pattern NUMBER = Pattern.compile("([-−])?(?<![\\p{L}\\d])(\\d{1,3}(?:,\\d{3})+|\\d+)(\\.\\d+)?(st|nd|rd|th|s)?(?![\\p{L}\\d])");
+-
+-    /** Without digits and signs. */
+-    static String plain(String text) {
+-        String t = text.replace('’', '\'').replace('‘', '\'').replaceAll("[“”\"*_#`()\\[\\]]", "").replaceAll("\\s+", " ").replaceAll("(?<=\\d) ?[–-] ?(?=\\d)", " to ").replaceAll(" [–-] ", " — ").replace("–", " — ").replace("&", " and ").replace("~", "about ").replace("67P", "sixty seven P");
+-        for (String[] unit : UNITS) {
+-            t = t.replaceAll("(?<=\\d) ?" + Pattern.quote(unit[0]) + "(?![\\p{L}\\d/])", " " + unit[1]);
+-        }
+-        t = t.replaceAll("\\b1 (kilometer|meter|centimeter|kilogram|degree|astronomical unit)s\\b", "1 $1");
+-        t = NUMBER.matcher(t).replaceAll(m -> {
+-            String digits = m.group(2).replace(",", ""), more = m.group(4) == null ? "" : m.group(4);
+-            boolean year = m.group(3) == null && m.group(1) == null && !m.group(2).contains(",") && digits.length() == 4 && digits.compareTo("1100") >= 0 && digits.compareTo("2100") < 0;
+-            String said = digits.length() > 15 ? String.join(" ", digits.chars().mapToObj(c -> ONES[c - '0']).toList()) : year ? year(Integer.parseInt(digits)) : count(Long.parseLong(digits));
+-            if (m.group(3) != null) {
+-                said += " point " + String.join(" ", m.group(3).substring(1).chars().mapToObj(c -> ONES[c - '0']).toList());
+-            }
+-            if (more.equals("s")) {
+-                said = said.endsWith("y") ? said.substring(0, said.length() - 1) + "ies" : said + "s";
+-            } else if (!more.isEmpty()) {
+-                int cut = said.lastIndexOf(' ') + 1;
+-                String last = said.substring(cut);
+-                said = said.substring(0, cut) + ORDINALS.getOrDefault(last, last.endsWith("y") ? last.substring(0, last.length() - 1) + "ieth" : last + "th");
+-            }
+-            return (m.group(1) == null ? "" : "minus ") + said;
+-        });
+-        return t.replaceAll("(?<=\\p{L})[-/](?=\\p{L})", " ").strip();
+-    }
+-
+-    private static String year(int year) {
+-        int high = year / 100, low = year % 100;
+-        return year / 10 == 200 ? count(year) : count(high) + (low == 0 ? " hundred" : low < 10 ? " oh " + ONES[low] : " " + count(low));
+-    }
+-
+-    static String count(long n) {
+-        if (n < 20) {
+-            return ONES[(int) n];
+-        }
+-        if (n < 100) {
+-            return TENS[(int) n / 10] + (n % 10 == 0 ? "" : " " + ONES[(int) n % 10]);
+-        }
+-        if (n < 1000) {
+-            return ONES[(int) n / 100] + " hundred" + (n % 100 == 0 ? "" : " " + count(n % 100));
+-        }
+-        long size = 1000;
+-        String[] names = {"thousand", "million", "billion", "trillion"};
+-        int i = 0;
+-        while (i < 3 && n / size >= 1000) {
+-            size *= 1000;
+-            i++;
+-        }
+-        return count(n / size) + " " + names[i] + (n % size == 0 ? "" : " " + count(n % size));
+-    }
+-}
+--- a/src/main/java/demo/sun/Space.java
++++ b/src/main/java/demo/sun/Space.java
+@@ -5,7 +5,7 @@
+ import jakarta.enterprise.event.Observes;
+ import jakarta.inject.Singleton;
+ import java.lang.foreign.ValueLayout;
+-import java.nio.file.Path;
++import togo.web.Resources;
+ import java.time.Instant;
+ import java.util.ArrayList;
+ import java.util.Comparator;
+@@ -17,8 +17,6 @@
+ import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+-import java.util.function.Consumer;
+-import org.eclipse.microprofile.config.inject.ConfigProperty;
+ import org.jboss.logging.Logger;
+ import uk.ac.manchester.tornado.api.GridScheduler;
+ import uk.ac.manchester.tornado.api.KernelContext;
+@@ -29,7 +27,7 @@
+ import uk.ac.manchester.tornado.api.enums.ProfilerMode;
+ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+ import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+-import uk.ac.manchester.tornado.api.types.arrays.LongArray;
++import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
+ 
+ /** The solar system at some moment, and the camera in it. All places are computed with doubles, in AU from the Sun; the GPU only hears where things are from the camera. */
+ @Singleton
+@@ -101,11 +99,6 @@
+     record Frame(byte[] picture, State state, double took) {
+     }
+ 
+-    @ConfigProperty(name = "sun.store")
+-    Path folder;
+-    @ConfigProperty(name = "quarkus.http.port")
+-    int port;
+-
+     private final ExecutorService gpu = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("space").daemon().factory());
+     private final FloatArray view = new FloatArray(Lens.VIEW);
+     private final FloatArray discs = new FloatArray(DISCS * Lens.DISC);
+@@ -115,7 +108,7 @@
+     private final FloatArray craft = new FloatArray(Lens.CRAFT * Lens.PARTS);
+     private final FloatArray place = new FloatArray(Lens.PLACE);
+     private final FloatArray trail = new FloatArray(TRAIL * Lens.TRAIL);
+-    private final LongArray moment = new LongArray(1);
++    private final IntArray moment = new IntArray(1);
+     private final IntArray light = new IntArray(3 * WIDTH * HEIGHT);
+     private final FloatArray depth = new FloatArray(WIDTH * HEIGHT);
+     private final FloatArray small = new FloatArray(3 * WIDTH / Lens.SMALL * HEIGHT / Lens.SMALL);
+@@ -129,7 +122,6 @@
+     private final FloatArray bang = new FloatArray(Bang.NOW);
+     private final IntArray picture = new IntArray(WIDTH * HEIGHT);
+ 
+-    private Store store;
+     private Worlds worlds;
+     private final Map<String, World> picked = new ConcurrentHashMap<>(); // asteroids that somebody searched for
+     private Maps maps;
+@@ -150,9 +142,9 @@
+     private boolean daylight; // false to see the stars also by day
+     private double hidden; // how much of the Sun the Moon covers
+     private FloatArray paths = new FloatArray(Lens.ROCK);
+-    private LongArray phase = new LongArray(1);
+-    private LongArray rate = new LongArray(1);
++    private IntArray turns = new IntArray(Lens.TURN);
+     private TornadoExecutionPlan plan;
++    private List<TornadoNativeArray> alone; // what only the GPU needs, once it has it
+     private int plans;
+     private long pictures;
+ 
+@@ -173,7 +165,6 @@
+     private Life.Scene scene;
+     private Missions missions;
+     private Crafts crafts;
+-    private volatile boolean shared; // a language model needs the GPU too
+     private Map<String, Flight> flights;
+     private Map<String, Landing> landings;
+     private Sites sites;
+@@ -197,7 +188,6 @@
+     private volatile String problem = "";
+ 
+     void start(@Observes StartupEvent event) {
+-        store = new Store(folder);
+         gpu.submit(() -> {
+             try {
+                 long begin = System.nanoTime();
+@@ -211,7 +201,6 @@
+                 draw(new Look(0, 0, 0, true, true), 0);
+                 ready = true;
+                 LOG.infof("Ready in %.1f s: %d worlds with a name, %,d stars", (System.nanoTime() - begin) / 1e9, worlds.all.size(), stars.getSize() / Lens.STAR);
+-                System.out.printf("%nOpen http://localhost:%d in your browser%n%n", port);
+                 Thread.ofVirtual().start(this::fetchRocks);
+             } catch (Throwable t) {
+                 problem = String.valueOf(t.getMessage());
+@@ -227,7 +216,7 @@
+         sky = new Sky();
+         figures = sky.lines();
+         deep = new Deep(sky);
+-        maps = new Maps(store, this::tell);
++        maps = new Maps(this::tell);
+         life = new Life();
+         flights = Flight.all();
+         landings = Landing.all();
+@@ -252,24 +241,20 @@
+     /** They take longer to arrive, so everything else begins without them. */
+     private void fetchRocks() {
+         try {
+-            var got = Rocks.get(store, now -> {
+-                asteroids = now;
+-                LOG.info(now);
+-            });
++            var got = Rocks.get(now -> asteroids = now);
+             var p = new FloatArray(got.count * Lens.ROCK);
+-            var f = new LongArray(got.count);
+-            var r = new LongArray(got.count);
+-            got.fill(p, f, r);
++            var t = new IntArray(got.count * Lens.TURN);
++            got.fill(p, t);
+             on(() -> {
+                 paths = p;
+-                phase = f;
+-                rate = r;
++                turns = t;
+                 rocks = got;
+                 plan();
++                alone = List.of(maps.points, stars, points, paths, turns, light, depth, small, blurred, gas, crafts.nodes, crafts.triangles, sites.light, spots, deep.suns, deep.ties);
+                 return null;
+             });
+             asteroids = "";
+-            LOG.infof("%,d asteroids and comets; %,d more were left out, most of them comets that never come back", got.count, got.skipped);
++            LOG.infof("%,d asteroids and comets", got.count);
+         } catch (Exception e) {
+             asteroids = "No asteroids: " + e.getMessage();
+             LOG.warn("No asteroids: " + e.getMessage());
+@@ -330,10 +315,6 @@
+         return worlds;
+     }
+ 
+-    Store store() {
+-        return store;
+-    }
+-
+     Maps maps() {
+         return maps;
+     }
+@@ -755,37 +736,7 @@
+         return from;
+     }
+ 
+-    /** @param shared true for fewer pictures, so that a language model gets a part of the GPU */
+-    void share(boolean shared) {
+-        this.shared = shared;
+-    }
+-
+-    /** Everything that can be looked up for an answer. */
+-    Facts facts() throws java.io.IOException {
+-        var photos = new tools.jackson.databind.ObjectMapper().readTree(Space.class.getResourceAsStream("/data/photos.json"));
+-        return new Facts(worlds, missions, life.chapters, id -> photos.has(id) ? photos.get(id).get("text").asString() : null);
+-    }
+-
+-    /** Spacecraft in a text that still fly. */
+-    List<String> shipsIn(String text) {
+-        return missions.all.stream().filter(m -> m.who().contains("since") && text.toLowerCase().contains(m.name().toLowerCase().replace(" solar probe", ""))).map(Missions.Mission::id).toList();
+-    }
+-
+-    /** @return where a world or a spacecraft is right now, or null */
+-    Facts.Fact whereIs(String id) {
+-        double jd = now();
+-        var world = worlds.get(id);
+-        var flight = world == null ? flights.get(id) : null;
+-        if (world == null && flight == null) {
+-            return null;
+-        }
+-        return Facts.now(world == null ? null : id, world == null ? missions.get(id).name() : world.name(), world == null ? flight.at(jd, w -> worlds.at(worlds.get(w), jd)) : worlds.at(world, jd), worlds.at(worlds.get("earth"), jd), day(jd).split(",")[0]);
+-    }
+-
+     Frame frame(Look look) throws Exception {
+-        if (shared) {
+-            Thread.sleep(12);
+-        }
+         return on(() -> {
+             long now = System.nanoTime();
+             real = before == 0 ? 0.016 : (now - before) / 1e9;
+@@ -1525,6 +1476,10 @@
+             plan.withProfiler(ProfilerMode.SILENT);
+         }
+         var done = plan.execute();
++        if (alone != null) { // a page cannot have as much memory as a program
++            alone.forEach(Resources::giveBack);
++            alone = null;
++        }
+         meter = meter.next(System.nanoTime() - begin);
+         if (watch) {
+             measured = begin;
+@@ -2008,7 +1963,7 @@
+         var ctx = new KernelContext();
+         String name = "sky" + plans++;
+         var graph = new TaskGraph(name)
+-                .transferToDevice(DataTransferMode.FIRST_EXECUTION, maps.points, stars, points, figures, paths, phase, rate, light, depth, small, blurred, gas, crafts.nodes, crafts.triangles, sites.heights, sites.light, spots, futures, deep.suns, deep.ties)
++                .transferToDevice(DataTransferMode.FIRST_EXECUTION, maps.points, stars, points, figures, paths, turns, light, depth, small, blurred, gas, crafts.nodes, crafts.triangles, sites.heights, sites.light, spots, futures, deep.suns, deep.ties)
+                 .transferToDevice(DataTransferMode.EVERY_EXECUTION, view, discs, about, lines, dots, moment, craft, place, trail, now, ends, bang, air, deep.here)
+                 .task("paint", Lens::paint, ctx, maps.points, discs, about, view, light, depth, WIDTH, HEIGHT, Maps.WIDE, Maps.HIGH)
+                 .task("ground", Lens::ground, ctx, sites.heights, sites.light, place, crafts.nodes, crafts.triangles, view, depth, light, WIDTH, HEIGHT)
+@@ -2016,7 +1971,7 @@
+                 .task("stars", Lens::stars, ctx, stars, view, depth, light, suns, WIDTH, HEIGHT)
+                 .task("deep", Deep::stars, ctx, deep.suns, deep.here, view, depth, light, deep.count, WIDTH, HEIGHT)
+                 .task("ties", Deep::lines, ctx, deep.suns, deep.ties, deep.here, view, depth, light, deep.ties.getSize() / 2, WIDTH, HEIGHT)
+-                .task("rocks", Lens::rocks, ctx, paths, phase, rate, moment, view, depth, light, stones, WIDTH, HEIGHT)
++                .task("rocks", Lens::rocks, ctx, paths, turns, moment, view, depth, light, stones, WIDTH, HEIGHT)
+                 .task("lines", Lens::lines, ctx, lines, view, depth, light, LINES, WIDTH, HEIGHT)
+                 .task("dots", Lens::dots, ctx, dots, view, depth, light, DOTS, WIDTH, HEIGHT)
+                 .task("trail", Lens::trail, ctx, trail, view, depth, light, TRAIL, WIDTH, HEIGHT)
+@@ -2064,29 +2019,6 @@
+         var grid = new WorkerGrid1D((needed + TEAM - 1) / TEAM * TEAM);
+         grid.setLocalWork(TEAM, 1, 1);
+         return grid;
+-    }
+-
+-    /** For tests: only a folder. */
+-    void keepIn(Path folder) {
+-        store = new Store(folder);
+-    }
+-
+-    /** For tests: a picture of one world at some time. */
+-    void begin(Path folder, Consumer<Space> then) throws Exception {
+-        this.folder = folder;
+-        store = new Store(folder);
+-        on(() -> {
+-            load();
+-            target = worlds.get("sun");
+-            far = 7.5;
+-            yaw = -1.9;
+-            pitch = 0.62;
+-            plan();
+-            return null;
+-        });
+-        fetchRocks();
+-        ready = true;
+-        then.accept(this);
+     }
+ 
+     private static double[] minus(double[] a, double[] b) {
+--- a/src/main/java/demo/sun/Store.java
++++ b/src/main/java/demo/sun/Store.java
+@@ -1,84 +0,0 @@
+-package demo.sun;
+-
+-import java.io.IOException;
+-import java.net.URI;
+-import java.net.http.HttpClient;
+-import java.net.http.HttpRequest;
+-import java.net.http.HttpResponse.BodyHandlers;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.nio.file.StandardCopyOption;
+-import java.time.Duration;
+-import java.util.concurrent.ConcurrentHashMap;
+-import java.util.function.LongConsumer;
+-
+-/** Maps, photos and tables from NASA, JPL and others. Each one is downloaded once, and stays in a folder of this computer. */
+-final class Store {
+-
+-    private final Path folder;
+-    private final ConcurrentHashMap<String, Object> busy = new ConcurrentHashMap<>();
+-    private final HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(20)).build();
+-
+-    Store(Path folder) {
+-        this.folder = folder;
+-    }
+-
+-    Path path(String name) {
+-        return folder.resolve(name);
+-    }
+-
+-    Path get(String name, String from) throws IOException, InterruptedException {
+-        return get(name, from, null, n -> { });
+-    }
+-
+-    /** @param sha256 null if the sender may make it anew each time @param progress hears how many bytes are here */
+-    Path get(String name, String from, String sha256, LongConsumer progress) throws IOException, InterruptedException {
+-        var to = folder.resolve(name);
+-        synchronized (busy.computeIfAbsent(name, n -> new Object())) {
+-            if (Files.exists(to)) {
+-                return to;
+-            }
+-            Files.createDirectories(to.getParent());
+-            var part = Files.createTempFile(to.getParent(), "download", ".part");
+-            try {
+-                var request = HttpRequest.newBuilder(URI.create(from)).header("User-Agent", "until-the-sun-goes-out/1.0").timeout(Duration.ofMinutes(3)).build();
+-                var response = http.send(request, BodyHandlers.ofInputStream());
+-                try (var in = response.body(); var out = Files.newOutputStream(part)) {
+-                    if (response.statusCode() != 200) {
+-                        throw new IOException(URI.create(from).getHost() + " answered " + response.statusCode() + " for " + name);
+-                    }
+-                    byte[] piece = new byte[1 << 18];
+-                    long have = 0;
+-                    for (int n; (n = in.read(piece)) >= 0;) {
+-                        out.write(piece, 0, n);
+-                        have += n;
+-                        progress.accept(have);
+-                    }
+-                    long all = response.headers().firstValueAsLong("Content-Length").orElse(have);
+-                    if (have != all) {
+-                        throw new IOException("Only a part of " + name + " arrived");
+-                    }
+-                }
+-                if (sha256 != null && !sha256.equals(sha256(part))) {
+-                    throw new IOException("The download of " + name + " is damaged");
+-                }
+-                return Files.move(part, to, StandardCopyOption.REPLACE_EXISTING);
+-            } finally {
+-                Files.deleteIfExists(part);
+-            }
+-        }
+-    }
+-
+-    private static String sha256(Path file) throws IOException {
+-        try (var in = Files.newInputStream(file)) {
+-            var digest = java.security.MessageDigest.getInstance("SHA-256");
+-            byte[] piece = new byte[1 << 18];
+-            for (int n; (n = in.read(piece)) >= 0;) {
+-                digest.update(piece, 0, n);
+-            }
+-            return java.util.HexFormat.of().formatHex(digest.digest());
+-        } catch (java.security.NoSuchAlgorithmException e) {
+-            throw new IllegalStateException(e); // every JDK has it
+-        }
+-    }
+-}
+--- a/src/main/java/demo/sun/Voice.java
++++ b/src/main/java/demo/sun/Voice.java
+@@ -1,236 +0,0 @@
+-package demo.sun;
+-
+-import com.qxotic.jinfer.models.kokoro.Kokoro;
+-import io.quarkus.runtime.ShutdownEvent;
+-import io.quarkus.runtime.StartupEvent;
+-import jakarta.enterprise.event.Observes;
+-import jakarta.inject.Inject;
+-import jakarta.inject.Singleton;
+-import java.lang.foreign.Arena;
+-import java.nio.ByteBuffer;
+-import java.nio.ByteOrder;
+-import java.nio.file.Files;
+-import java.nio.file.Path;
+-import java.nio.file.StandardCopyOption;
+-import java.util.ArrayList;
+-import java.util.HashMap;
+-import java.util.List;
+-import java.util.Map;
+-import java.util.concurrent.ExecutorService;
+-import java.util.concurrent.Executors;
+-import org.jboss.logging.Logger;
+-
+-/**
+- * The narrator: Kokoro, a speech network, in jinfer. It runs on the CPU, because the GPU has a solar system to draw. How the stories sound is written down in speech.txt, so nobody has to install a
+- * pronunciation program. What it said once is kept as a file.
+- */
+-@Singleton
+-public class Voice {
+-
+-    private static final Logger LOG = Logger.getLogger("Voice");
+-    private static final String FROM = "https://huggingface.co/simonfxr/kokoro.cpp-GGUF/resolve/c64650d0950e0b718b6eeb2f18620e25daf5c90b/";
+-    private static final double SPEED = 0.88; // calm
+-    private static final double PAUSE = 0.55; // seconds between two breaths
+-    /** Half of a warm voice and half of one that nearly whispers. */
+-    private static final Map<String, String> VOICES = Map.of("af_heart", "c2f44076dfb8f9c098a85d634f6d6b46b038f80e3afdf695ff3b90f6d9ef473f", "af_nicole", "04bee67dd22b1eb687e50187c6851db96b6a1ebeee96daf5ec9448427a1bce42");
+-
+-    /** @param text a checksum of what is said @param breaths how it sounds */
+-    record Speech(String text, List<String> breaths) {
+-    }
+-
+-    /** What the narrator does. @param last such as "14 s of speech in 1.9 s" @param faster than somebody speaks */
+-    record Work(String last, double faster, boolean busy) {
+-    }
+-
+-    @Inject
+-    Space space;
+-    @Inject
+-    Music music;
+-
+-    private final ExecutorService thread = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("voice").daemon().factory());
+-    private final Map<String, Speech> speeches = speeches();
+-    private Kokoro speech;
+-    private Kokoro.State state;
+-    private Map<Integer, Integer> tokens;
+-    private Sounds sounds;
+-    private final Map<String, java.util.concurrent.Future<byte[]>> said = new java.util.LinkedHashMap<>() {
+-        @Override
+-        protected boolean removeEldestEntry(Map.Entry<String, java.util.concurrent.Future<byte[]>> eldest) {
+-            return size() > 24;
+-        }
+-    };
+-    private volatile Work work = new Work("", 0, false);
+-
+-    static Map<String, Speech> speeches() {
+-        var all = new HashMap<String, Speech>();
+-        try {
+-            for (String line : Worlds.lines("speech.txt")) {
+-                String[] w = line.split("\\|");
+-                all.put(w[0], new Speech(w[1], List.of(w[2].split("¦"))));
+-            }
+-        } catch (java.io.IOException e) {
+-            throw new java.io.UncheckedIOException(e);
+-        }
+-        return all;
+-    }
+-
+-    void stop(@Observes ShutdownEvent event) {
+-        thread.shutdownNow();
+-    }
+-
+-    Work work() {
+-        return work;
+-    }
+-
+-    boolean knows(String id) {
+-        return speeches.containsKey(id);
+-    }
+-
+-    /** @return a WAV file with a story. The first time it takes a moment. */
+-    Path story(String id) throws Exception {
+-        var said = speeches.get(id);
+-        var file = space.store().path("voice/" + id + "-" + said.text + "-soft.wav");
+-        return Files.exists(file) ? file : thread.submit(() -> Files.exists(file) ? file : speak(id, said, file)).get();
+-    }
+-
+-    /** Prepares all stories while nobody waits for one, the life of the Sun first, so that they begin at once. */
+-    void start(@Observes StartupEvent event) {
+-        Thread.ofVirtual().start(() -> {
+-            try {
+-                while (!space.ready() || space.count() == 0 && space.asteroids().isEmpty()) {
+-                    Thread.sleep(500);
+-                }
+-                music.get("tonight");
+-                music.get("life");
+-                for (String file : List.of("life.txt", "stories.txt", "missions.txt")) {
+-                    for (String line : Worlds.lines(file)) {
+-                        if (!line.startsWith("*") && !line.contains("|land ")) { // there we hear the radio
+-                            story(line.substring(0, line.indexOf('|')));
+-                        }
+-                    }
+-                }
+-            } catch (Exception e) {
+-                LOG.warn("The narrator could not prepare everything: " + e.getMessage());
+-            }
+-        });
+-    }
+-
+-    /** Begins to say something new. @return the name under which {@link #said} has it */
+-    String prepare(String text) {
+-        String id = java.util.UUID.randomUUID().toString();
+-        var sound = thread.submit(() -> {
+-            if (sounds == null) {
+-                sounds = new Sounds();
+-            }
+-            return say("answer", sounds.breaths(text));
+-        });
+-        synchronized (said) {
+-            said.put(id, sound);
+-        }
+-        return id;
+-    }
+-
+-    /** @return a WAV file, or null if it is long gone */
+-    byte[] said(String id) throws Exception {
+-        java.util.concurrent.Future<byte[]> sound;
+-        synchronized (said) {
+-            sound = said.get(id);
+-        }
+-        return sound == null || sound.isCancelled() ? null : sound.get();
+-    }
+-
+-    /** Nobody wants to hear this any more. */
+-    void forget(String id) {
+-        synchronized (said) {
+-            var sound = said.get(id);
+-            if (sound != null) {
+-                sound.cancel(false);
+-            }
+-        }
+-    }
+-
+-    private Path speak(String id, Speech said, Path to) throws Exception {
+-        byte[] wav = say(id, said.breaths);
+-        var part = Files.createTempFile(to.getParent(), "voice", ".part");
+-        Files.write(part, wav);
+-        return Files.move(part, to, StandardCopyOption.REPLACE_EXISTING);
+-    }
+-
+-    private byte[] say(String id, List<String> breaths) throws Exception {
+-        work = new Work("", work.faster, true);
+-        try {
+-            if (speech == null) {
+-                LOG.info("Getting the narrator's voice, 164 MB, only this once");
+-                var model = space.store().get("voice/kokoro-82m-f16.gguf", FROM + "kokoro-82m-f16.gguf", "597926de84f5550e1526ce0abde4e496209d464afc9274d8603d14f3c04d1f67", n -> { });
+-                var voices = new ArrayList<byte[]>();
+-                for (var voice : VOICES.entrySet()) {
+-                    String name = "kokoro-voice-" + voice.getKey() + ".gguf";
+-                    voices.add(Files.readAllBytes(space.store().get("voice/" + name, FROM + "voices/" + name, voice.getValue(), n -> { })));
+-                }
+-                var soft = Files.write(space.store().path("voice/soft.gguf"), blend(voices.get(0), voices.get(1)));
+-                speech = Kokoro.load(model, soft, Arena.ofAuto());
+-                state = speech.newState();
+-                tokens = new HashMap<>();
+-                String[] all = speech.configuration().tokens();
+-                for (int i = 0; i < all.length; i++) {
+-                    if (all[i] != null && !all[i].isEmpty()) {
+-                        tokens.put(all[i].codePointAt(0), i);
+-                    }
+-                }
+-            }
+-            long begin = System.nanoTime();
+-            var parts = new ArrayList<float[]>();
+-            int rate = speech.configuration().sampleRate();
+-            for (String breath : breaths) {
+-                parts.add(soften(speech.synthesize(state, breath.codePoints().filter(tokens::containsKey).map(tokens::get).toArray(), SPEED, 0), rate));
+-                parts.add(new float[(int) (rate * PAUSE)]);
+-            }
+-            byte[] wav = wav(parts, rate);
+-            double lasts = (wav.length - 44) / 2.0 / rate, took = (System.nanoTime() - begin) / 1e9;
+-            work = new Work("%.0f s of speech in %.1f s".formatted(lasts, took), lasts / took, false);
+-            LOG.infof("%s: %s on the CPU", id, work.last);
+-            return wav;
+-        } finally {
+-            if (work.busy) {
+-                work = new Work("", 0, false);
+-            }
+-        }
+-    }
+-
+-    /** A voice is a table of 510 x 256 numbers at the end of its file. The one in the middle between two voices is a voice too. */
+-    static byte[] blend(byte[] one, byte[] other) {
+-        int table = 510 * 256 * Float.BYTES, head = one.length - table;
+-        if (one.length != other.length || head < 0) {
+-            throw new IllegalArgumentException("These voices do not fit together");
+-        }
+-        var both = ByteBuffer.wrap(one.clone()).order(ByteOrder.LITTLE_ENDIAN);
+-        var second = ByteBuffer.wrap(other).order(ByteOrder.LITTLE_ENDIAN);
+-        for (int i = head; i < one.length; i += Float.BYTES) {
+-            both.putFloat(i, (both.getFloat(i) + second.getFloat(i)) / 2);
+-        }
+-        return both.array();
+-    }
+-
+-    /** Takes the edge off: everything above about 3,500 Hz, where S and T hiss, gets half as loud, and each breath begins and ends gently. */
+-    static float[] soften(float[] sound, int rate) {
+-        double follow = 1 - Math.exp(-2 * Math.PI * 3500 / rate), low = 0;
+-        int edge = Math.min(rate / 50, sound.length / 2);
+-        for (int i = 0; i < sound.length; i++) {
+-            low += follow * (sound[i] - low);
+-            double fade = Math.min(1, Math.min(i, sound.length - 1 - i) / (double) Math.max(1, edge));
+-            sound[i] = (float) ((low + 0.5 * (sound[i] - low)) * fade);
+-        }
+-        return sound;
+-    }
+-
+-    private static byte[] wav(List<float[]> parts, int rate) {
+-        int length = parts.stream().mapToInt(p -> p.length).sum();
+-        var file = Sound.wav(length, 1, rate);
+-        for (float[] part : parts) {
+-            for (float value : part) {
+-                file.putShort((short) Math.round(Math.clamp(value, -1f, 1f) * 32767));
+-            }
+-        }
+-        return file.array();
+-    }
+-}
+--- a/src/main/resources/META-INF/resources/app.js
++++ b/src/main/resources/META-INF/resources/app.js
+@@ -106,7 +106,7 @@
+ 
+ function hear(news) {
+   if (!news.ready) { $('said').textContent = news.doing; setTimeout(ask, 400); return }
+-  if (!started) { started = true; $('said').textContent = ''; begin(); watch(); status() }
++  if (!started) { started = true; $('said').textContent = ''; begin(); watch() }
+   state = news.state
+   $('day').textContent = state.day
+   asteroids = news.rocks
+@@ -181,114 +181,6 @@
+   if (step) { hand[step[0]] += step[1]; e.preventDefault() }
+ }
+ 
+-// ---- hands in front of the camera. The pictures go to Java on this computer, and nowhere else
+-
+-const camera = $('camera'), film = document.createElement('canvas'), lens = film.getContext('2d', { willReadFrequently: true })
+-const air = $('palms').getContext('2d')
+-const BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12], [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [0, 17]]
+-let eyes = null, alone = 0, closed = -1e9 // since when nobody shows a hand, and when the last fist was made
+-
+-async function openEyes() {
+-  if (eyes) { closeEyes(); return }
+-  if (!navigator.mediaDevices?.getUserMedia) { $('said').textContent = 'This browser gives no camera to this page.'; return }
+-  const mine = eyes = { stream: null, socket: null }
+-  $('hands').setAttribute('aria-pressed', true); $('hands').textContent = 'Hands on'
+-  try { mine.stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30 } }, audio: false }) } catch (e) {
+-    if (eyes === mine) closeEyes(e.name === 'NotAllowedError' ? 'Without the camera, I cannot see your hands. The browser can allow it for this page.' : e.name === 'NotFoundError' ? 'There is no camera.' : `The camera does not start: ${e.message}`)
+-    return
+-  }
+-  if (eyes !== mine) { for (const t of mine.stream.getTracks()) t.stop(); return }
+-  mine.stream.getVideoTracks()[0].onended = () => { if (eyes === mine) closeEyes('The camera is gone.') }
+-  camera.srcObject = mine.stream
+-  await camera.play().catch(() => {})
+-  if (eyes !== mine) return
+-  $('mirror').hidden = $('palms').hidden = false; document.body.classList.add('hands'); $('seen').textContent = 'Getting ready'
+-  const s = mine.socket = new WebSocket(`ws://${location.host}/hands`)
+-  s.onopen = () => s.send(pressed('voice') ? 'voice' : 'quiet')
+-  s.onmessage = e => {
+-    if (eyes !== mine) return
+-    const news = JSON.parse(e.data)
+-    if (news.soon) { $('said').textContent = news.soon; return }
+-    if (news.broken) { closeEyes(news.broken); return }
+-    if (news.ready) {
+-      $('said').textContent = ''; alone = performance.now()
+-      if (news.voice && pressed('voice') && narrator.paused && !story && !hopping) say([news.voice])
+-    } else grasp(news)
+-    glance(mine)
+-  }
+-  s.onclose = () => { if (eyes === mine) closeEyes('The connection to your hands was lost.') }
+-}
+-
+-function closeEyes(why = '') {
+-  const { stream, socket } = eyes
+-  eyes = null
+-  for (const t of stream?.getTracks() ?? []) t.stop()
+-  socket?.close(); camera.srcObject = null
+-  $('mirror').hidden = $('palms').hidden = true; document.body.classList.remove('hands')
+-  $('hands').setAttribute('aria-pressed', false); $('hands').textContent = 'Use hands'; $('said').textContent = why
+-}
+-$('hands').onclick = openEyes
+-
+-/** Sends the next picture of the camera, as in a mirror. Only one is on its way at a time. */
+-function glance(mine) {
+-  const go = () => {
+-    if (eyes !== mine || mine.socket.readyState !== WebSocket.OPEN) return
+-    if (!camera.videoWidth) { setTimeout(go, 50); return }
+-    const w = 640, h = Math.min(1280, Math.round(w * camera.videoHeight / camera.videoWidth))
+-    if (film.width !== w || film.height !== h) { film.width = w; film.height = h }
+-    lens.setTransform(-1, 0, 0, 1, w, 0); lens.drawImage(camera, 0, 0, w, h)
+-    const from = lens.getImageData(0, 0, w, h).data, to = new Uint8Array(4 + 3 * w * h)
+-    to[0] = w >> 8; to[1] = w; to[2] = h >> 8; to[3] = h
+-    for (let i = 0, j = 4; i < from.length; i += 4) { to[j++] = from[i]; to[j++] = from[i + 1]; to[j++] = from[i + 2] }
+-    mine.socket.send(to)
+-  }
+-  document.hidden || !camera.requestVideoFrameCallback ? setTimeout(go, 33) : camera.requestVideoFrameCallback(go)
+-}
+-
+-/** Does what the hands want. */
+-function grasp(news) {
+-  const now = performance.now(), n = news.hands.length
+-  if (n) alone = now
+-  hand.dx -= news.yaw / 2.6; hand.dy += news.pitch / 2.6; hand.zoom -= Math.log(news.zoom)
+-  if (news.fist) { closed = now; flyOn() }
+-  $('mirror').classList.toggle('fist', now - closed < 1500)
+-  $('seen').textContent = now - closed < 1500 || news.hands.some(h => h.fist) ? hopping ? 'Fist: does nothing here' : 'Fist: fly on' : !n ? now - alone > 3000 ? 'Hold a hand up, about an arm away' : 'No hand' : n === 1 ? 'One hand: look around' : 'Two hands: come closer'
+-  drawHands(news)
+-}
+-
+-/** The fist: the next world, the next planet above the town, or the next chapter. */
+-function flyOn() {
+-  if (hopping || !state) return
+-  if (story) $('on').click()
+-  else if (drifting) { const all = [...$('stars').querySelectorAll('button')], at = all.findIndex(b => b.dataset.id === place); travel(all[(at + 1) % all.length].dataset.id) }
+-  else if (watching) {
+-    const up = state.above?.up ?? [], at = up.findIndex(u => u.id === state.above?.gaze)
+-    send({ gaze: up[at + 1]?.id ?? '' }) // after the last one the whole sky
+-  } else if (stop >= 0) onward()
+-  else visit(ROW[(ROW.indexOf(state.target) + 1) % ROW.length])
+-}
+-
+-/** Hands made of stars, in front of the picture. */
+-function drawHands({ hands, high }) {
+-  const c = $('palms'), w = innerWidth, h = innerHeight
+-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+-  air.clearRect(0, 0, w, h)
+-  const wide = Math.min(w * .8, h * .85 / high), x = i => (w - wide) / 2 + i * wide, y = i => (h - wide * high) / 2 + i * wide
+-  air.globalCompositeOperation = 'lighter'
+-  for (const { points: p, fist } of hands) {
+-    const color = fist ? '255,110,185' : '130,190,255'
+-    air.strokeStyle = `rgba(${color},.4)`; air.lineWidth = 2
+-    air.beginPath()
+-    for (const bone of BONES) bone.forEach((k, i) => air[i ? 'lineTo' : 'moveTo'](x(p[2 * k]), y(p[2 * k + 1])))
+-    air.stroke()
+-    for (let k = 0; k < 21; k++) {
+-      const r = k && k % 4 === 0 ? 17 : 10, a = x(p[2 * k]), b = y(p[2 * k + 1]), g = air.createRadialGradient(a, b, 0, a, b, r)
+-      g.addColorStop(0, '#fff'); g.addColorStop(.18, `rgba(${color},.9)`); g.addColorStop(1, `rgba(${color},0)`)
+-      air.fillStyle = g; air.fillRect(a - r, b - r, 2 * r, 2 * r)
+-    }
+-  }
+-}
+-
+ // ---- worlds
+ 
+ async function begin() {
+@@ -338,7 +230,7 @@
+   $('facts').replaceChildren(...facts.map(([a, b]) => { const d = el('div'); d.append(el('dt', a), el('dd', b)); return d }))
+   $('source').textContent = `Surface: ${w.clouds ? `NASA satellite pictures, with the clouds of ${w.clouds}` : w.source}.`
+   $('photos').replaceChildren(...w.photos.map(p => {
+-    const b = el('button'), img = el('img', null, { src: `/api/photo/${encodeURIComponent(p.id)}`, alt: p.title, loading: 'lazy' })
++    const b = el('button'), img = el('img', null, { src: `photos/${encodeURIComponent(p.id)}.jpg`, alt: p.title, loading: 'lazy' })
+     img.onerror = () => { img.replaceWith(el('small', 'This photo did not arrive from NASA.')) }
+     b.append(img, el('b', p.title), el('small', `${p.credit}, ${p.date}`))
+     b.onclick = () => enlarge(p)
+@@ -357,7 +249,7 @@
+ 
+ function enlarge(p) {
+   const box = $('big')
+-  Object.assign(box.querySelector('img'), { src: `/api/photo/${encodeURIComponent(p.id)}`, alt: p.title })
++  Object.assign(box.querySelector('img'), { src: `photos/${encodeURIComponent(p.id)}.jpg`, alt: p.title })
+   const link = el('a', `${p.id} at NASA`, { href: `https://images.nasa.gov/details/${encodeURIComponent(p.id)}`, target: '_blank', rel: 'noopener' })
+   const foot = el('p', `${p.credit}, ${p.date}. `); foot.append(link)
+   box.querySelector('div').replaceChildren(el('b', p.title), el('p', p.text), foot)
+@@ -369,13 +261,13 @@
+ 
+ const narrator = $('narrator')
+ const radio = $('radio')
+-function hush() { radio.pause(); narrator.pause(); narrator.onended = narrator.onerror = null; $('say').textContent = 'Listen'; softer(false) }
++function hush() { speech?.cancel(); radio.pause(); narrator.pause(); narrator.onended = narrator.onerror = null; $('say').textContent = 'Listen'; softer(false) }
+ 
+ function tell(id, mine = ++telling) {
+   hush()
+   $('say').textContent = 'Stop'
+   const done = () => { if (mine !== telling) return; $('say').textContent = 'Listen'; if (stop >= 0) setTimeout(() => mine === telling && onward(), 1500) }
+-  narrator.src = `/api/voice/${id}`
++  narrator.src = `voice/${id}.mp3`
+   narrator.onended = () => { softer(false); done() }
+   narrator.onplaying = () => softer(true)
+   narrator.onerror = () => { if (mine === telling) { $('said').textContent = 'The narrator could not start.'; $('say').textContent = 'Listen'; if (stop >= 0) setTimeout(() => mine === telling && onward(), 12000) } }
+@@ -392,7 +284,7 @@
+   if (to >= TOUR.length) { endTour(); send({ go: 'sun' }); return }
+   stop = to
+   $('said').textContent = `Grand Tour, stop ${stop + 1} of ${TOUR.length}`
+-  if (pressed('voice') && TOUR[stop + 1]) fetch(`/api/voice/${TOUR[stop]}`).then(() => fetch(`/api/voice/${TOUR[stop + 1]}`)).catch(() => {}) // so that it is ready
++  if (pressed('voice') && TOUR[stop + 1]) fetch(`voice/${TOUR[stop + 1]}.mp3`).catch(() => {}) // so that it is ready
+   visit(TOUR[stop], true)
+ }
+ function endTour() { if (stop < 0) return; stop = -1; $('tour').textContent = 'Grand Tour'; $('said').textContent = '' }
+@@ -439,132 +331,40 @@
+ $('search').onkeydown = e => { if (e.key === 'Escape') $('found').hidden = true }
+ document.addEventListener('pointerdown', e => { if (!$('search').contains(e.target)) $('found').hidden = true })
+ 
+-// ---- questions
++// ---- sentences that are not always the same
+ 
+-const IDEAS = ['Which moon has volcanoes?', 'How far is Voyager 1 now?', 'Could we breathe on Mars?', 'Why does Saturn have rings?', 'Will the Sun explode?', 'What is the coldest planet?', 'How did the Moon begin?', 'Is there life out there?']
+-let guide = { state: 'NONE' }, asking = null, queue = []
+-
+-async function status() {
+-  const was = guide.state
+-  try { guide = await (await fetch('/api/guide')).json() } catch { return }
+-  $('question').placeholder = guide.state === 'LOADING' ? 'The language model is waking up' : 'Ask the narrator: Which moon has volcanoes?'
+-  $('question').disabled = $('ask').disabled = guide.state === 'LOADING'
+-  $('choose').textContent = guide.state === 'READY' ? 'Model' : guide.state === 'LOADING' ? 'Loading' : 'Choose a model'
+-  if (guide.state === 'READY' && was !== 'READY') { models(false); if (was === 'LOADING' && wanted) question(wanted) }
+-  if (guide.state === 'FAILED' && was !== 'FAILED') { trouble(guide.problem, guide.details); models(true) }
+-  if (guide.state === 'LOADING') setTimeout(status, 700)
++let queue = []
++const recorded = fetch('voice/sentences.json').then(r => r.ok ? r.json() : {}).catch(() => ({}))
++const speech = window.speechSynthesis
++const WOMEN = /Samantha|Ava|Allison|Kate|Serena|Karen|Moira|Zira|Aria|Jenny|Female/
++/** A voice of this computer. Voices that send the text to a server are not used, because it can say when somebody was born. */
++function voice() {
++  const worth = v => (/^en[-_]US/i.test(v.lang) ? 2 : 0) + (WOMEN.test(v.name) ? 4 : 0) + (v.default ? 1 : 0)
++  return (speech?.getVoices() ?? []).filter(v => v.localService && /^en\b|^en_/i.test(v.lang)).sort((a, b) => worth(b) - worth(a))[0]
+ }
+-let wanted = '' // a question from before the model was there
++speech?.getVoices()
++addEventListener('pagehide', () => speech?.cancel())
+ 
+-/** Says what went wrong with a model, and below it, for a report, what the libraries said. */
+-function trouble(text, details) {
+-  $('trouble').hidden = !text; $('trouble').querySelector('p').textContent = text ?? ''
+-  $('trouble').querySelector('details').hidden = !details; $('trouble').querySelector('details').open = false; $('trouble').querySelector('pre').textContent = details ?? ''
+-}
+-async function use(path) {
+-  localStorage.setItem('model', path); trouble()
+-  await fetch('/api/guide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) })
+-  models(false); guide = { state: 'LOADING' }; status()
+-}
+-const size = bytes => bytes < 1e8 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`
+-let browsing = false, listing = 0 // the newest request wins
++/** Forgets what is still to be said. */
++function quiet() { queue = [] }
+ 
+-function row(m, folder) {
+-  const b = el('button', null, { type: 'button', title: m.path, onclick: () => use(m.path) })
+-  b.classList.toggle('used', m.path === localStorage.getItem('model'))
+-  b.append(el('b', m.name), el('span', folder ? m.folder : ''), el('i', size(m.bytes)))
+-  return b
+-}
+-/** The models in the usual folders. */
+-async function found() {
+-  const mine = ++listing
+-  browsing = false; $('up').hidden = $('model').hidden = true; $('where').hidden = false; $('browse').textContent = 'Other folders'
+-  if (!$('files').childElementCount) $('files').replaceChildren(el('p', 'Looking for models'))
+-  let all = []
+-  try { all = await (await fetch('/api/models')).json() } catch { }
+-  if (mine !== listing) return
+-  $('files').replaceChildren(...all.length ? all.map(m => row(m, true)) : [el('p', 'No model was found in your downloads. If you have one somewhere else, look in other folders.')])
+-}
+-/** Shows a folder, or uses the path if it is a file. */
+-async function folder(path) {
+-  const mine = ++listing
+-  const answer = await fetch('/api/folder?' + new URLSearchParams({ path })).catch(() => null)
+-  if (mine !== listing) return
+-  if (!answer?.ok) { trouble(answer?.status === 403 ? `This program is not allowed to open ${path}.` : answer ? `There is no file or folder ${path}.` : 'The demo does not answer. Is it still running?'); return }
+-  const f = await answer.json()
+-  if (mine !== listing) return
+-  if (f.file) { use(f.path); return }
+-  trouble(); browsing = true
+-  $('where').hidden = true; $('up').hidden = $('model').hidden = false; $('up').disabled = !f.up; $('up').onclick = () => folder(f.up); $('model').value = f.path; $('browse').textContent = 'Found models'
+-  $('files').replaceChildren(...f.models.map(m => row(m, false)), ...f.models.length ? [] : [el('p', 'There is no GGUF model in this folder.')], ...f.folders.map(s => {
+-    const b = el('button', null, { type: 'button', className: 'folder', onclick: () => folder(s.path) })
+-    b.append(el('b', '📁 ' + s.name)); return b
+-  }))
+-}
+-$('browse').onclick = () => browsing ? found() : folder('')
+-$('models').onsubmit = e => { e.preventDefault(); if (browsing) folder($('model').value) }
+-addEventListener('focus', () => { if (!$('models').hidden && !browsing) found() }) // back from a download
+-/** Shows or hides which models there are. */
+-function models(show) { $('models').hidden = !show; $('choose').setAttribute('aria-expanded', show); if (show) { $('ideas').hidden = true; quiet(); found() } }
+-$('choose').onclick = () => { if (guide.state !== 'LOADING') models($('models').hidden) }
+-$('closemodels').onclick = () => models(false)
+-$('ideas').replaceChildren(...IDEAS.map(t => el('button', t, { type: 'button', onclick: () => question(t) })))
+-$('question').onfocus = () => { $('ideas').hidden = !$('answer').hidden || !$('models').hidden }
+-document.addEventListener('pointerdown', e => { if (!$('questions').contains(e.target)) $('ideas').hidden = true })
+-$('questions').onkeydown = e => { if (e.key === 'Escape') { $('ideas').hidden = true; $('question').blur() } }
+-$('questions').onsubmit = e => { e.preventDefault(); const q = $('question').value.trim(); if (q) question(q) }
+-$('closeanswer').onclick = () => { ++telling; hush(); quiet() }
+-
+-/** Forgets the answer. */
+-function quiet() { asking?.abort(); asking = null; queue = []; $('answer').hidden = true }
+-
+-/** Shows each sentence when it is written, and speaks one after the other. */
+-async function question(text) {
+-  $('ideas').hidden = true; $('question').value = ''
+-  if (guide.state !== 'READY') { wanted = text; $('question').value = text; models(guide.state !== 'LOADING'); return }
+-  wanted = ''; models(false)
+-  if (stop >= 0) endTour()
+-  hush(); quiet()
+-  const mine = ++telling, mouth = asking = new AbortController()
+-  $('said').textContent = ''; $('answer').hidden = false; $('asked').textContent = text; $('basis').replaceChildren()
+-  $('words').className = ''; $('words').textContent = '…'
+-  let first = true
+-  const line = news => {
+-    if (mine !== telling) return
+-    if (news.trouble) { $('words').className = 'bad'; $('words').textContent = news.trouble }
+-    if (news.text) {
+-      $('words').textContent = first ? news.text : `${$('words').textContent} ${news.text}`; first = false
+-      if (pressed('voice')) { queue.push(news.voice); if (queue.length === 1) speak(mine) }
+-    }
+-    if (news.facts) basis(news.facts)
+-    if (news.world) { send({ go: news.world }); fetch(`/api/world/${encodeURIComponent(news.world)}`).then(r => r.ok ? r.json() : null).then(w => { if (w && mine === telling) show(w) }) }
+-  }
+-  try {
+-    const reply = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal: mouth.signal })
+-    const reader = reply.body.pipeThrough(new TextDecoderStream()).getReader()
+-    for (let rest = ''; ;) {
+-      const { done, value } = await reader.read()
+-      if (done) break
+-      const lines = (rest + value).split('\n'); rest = lines.pop()
+-      for (const l of lines) line(JSON.parse(l))
+-    }
+-  } catch (e) { if (e.name !== 'AbortError') line({ trouble: 'The connection broke. Ask again.' }) }
+-}
+-
+ /** Says the sentence at the head of the queue, then the next one. */
+ function speak(mine) {
+   const on = () => { if (mine !== telling) return; queue.shift(); if (queue.length) speak(mine); else softer(false) }
++  if (queue[0].text) {
++    const man = voice(), u = new SpeechSynthesisUtterance(queue[0].text)
++    if (!man) { queue = []; return }
++    u.voice = man; u.lang = man.lang; u.rate = .92
++    u.onstart = () => { if (mine === telling) softer(true) }; u.onend = on
++    u.onerror = e => { if (e.error !== 'canceled' && e.error !== 'interrupted') { queue = []; softer(false) } }
++    speech.speak(u)
++    return
++  }
+   narrator.onended = on; narrator.onerror = on; narrator.onplaying = () => softer(true)
+-  narrator.src = `/api/said/${queue[0]}`
++  narrator.src = `voice/${queue[0].file}`
+   narrator.play().catch(e => { if (mine === telling && e.name === 'NotAllowedError') queue = [] })
+ }
+ 
+-/** What the answer is based on. */
+-function basis(facts) {
+-  const text = el('p', '', { hidden: true })
+-  $('basis').replaceChildren(el('span', 'The narrator looked at'), ...facts.map(f => el('button', f.from, { type: 'button', onclick: () => { const same = !text.hidden && text.textContent === f.text; text.textContent = f.text; text.hidden = same } })), text)
+-}
+-
+ // ---- the story of everything
+ 
+ const SUN = 2, HEAVY = 14 // the chapters where the Sun begins, and another Sun
+@@ -636,7 +436,7 @@
+   if (c.radio) { landing(n, u, mine, done); return }
+   if (!pressed('voice')) { go(guess); silent(mine, guess, done); return }
+   go(guess)
+-  narrator.src = `/api/voice/${c.id}`
++  narrator.src = `voice/${c.id}.mp3`
+   narrator.onloadedmetadata = () => {
+     if (mine !== mine4) return
+     if (u > 0) narrator.currentTime = Math.min(narrator.duration - .05, u * (narrator.duration + 1.8))
+@@ -646,7 +446,7 @@
+   narrator.onended = () => { softer(false); setTimeout(done, 1800) }
+   narrator.onerror = () => { if (mine === mine4) silent(mine, guess, done) }
+   narrator.play().catch(e => { if (mine === mine4 && e.name === 'NotAllowedError') silent(mine, guess, done) })
+-  if (after) fetch(`/api/voice/${after.id}`).catch(() => {}) // so that it is ready
++  if (after && !after.radio) fetch(`voice/${after.id}.mp3`).catch(() => {}) // so that it is ready
+ }
+ 
+ /** The way down takes as long as it did. Instead of the narrator we hear the crew and Houston, or mission control in California. */
+@@ -655,9 +455,9 @@
+   $('said').textContent = ''
+   tale(n + u, c.seconds, true); silent(mine, c.seconds, done)
+   const next = story.chapters[n + 1]
+-  if (next) fetch(`/api/voice/${next.id}`).catch(() => {})
++  if (next) fetch(`voice/${next.id}.mp3`).catch(() => {})
+   if (!pressed('voice')) return
+-  const from = `/api/radio/${story.id}`
++  const from = `radio/${story.id}.${story.id === 'perseverance' ? 'mp4' : 'mp3'}`
+   if (!radio.src.endsWith(from)) radio.src = from
+   radio.volume = 1
+   radio.onplaying = () => softer(true)
+@@ -752,10 +552,10 @@
+   if (b.dataset.id === (p?.id ?? '') && !b.hidden) return
+   b.hidden = !p; b.dataset.id = p?.id ?? ''
+   if (!p) return
+-  Object.assign(b.querySelector('img'), { src: `/api/photo/${encodeURIComponent(p.id)}`, alt: p.title })
++  Object.assign(b.querySelector('img'), { src: `photos/${encodeURIComponent(p.id)}.jpg`, alt: p.title })
+   b.querySelector('img').onerror = () => { b.hidden = true }
+   b.querySelector('small').textContent = `${p.title.replace(/^Apollo \d+ Mission image *- */, '')}. ${p.credit}`
+-  for (const q of all) if (q !== p) new Image().src = `/api/photo/${encodeURIComponent(q.id)}`
++  for (const q of all) if (q !== p) new Image().src = `photos/${encodeURIComponent(q.id)}.jpg`
+   b.onclick = () => enlarge(p)
+ }
+ 
+@@ -891,8 +691,14 @@
+   if (pressed('voice')) say(told); else hush()
+ }
+ 
+-/** Says what the server has prepared, one sentence after the other. */
+-function say(sentences) { hush(); queue = [...sentences]; if (queue.length) speak(++telling) }
++/** Says one sentence after the other: as recorded, or else with a voice of this computer. */
++async function say(sentences) {
++  hush()
++  const mine = ++telling, files = await recorded, known = sentences.every(s => files[s.trim()])
++  if (mine !== telling) return
++  queue = sentences.map(s => known ? { file: files[s.trim()] } : { text: s.trim() }) // one voice for all of it
++  if (queue.length) speak(mine)
++}
+ 
+ $('skyform').onsubmit = e => { e.preventDefault(); sky($('skydate').value, $('skytime').value) }
+ $('skynow').onclick = () => sky('', '')
+@@ -1041,7 +847,7 @@
+ function takeOff(byComputer) {
+   $('brief').hidden = true; begun = true; computer(byComputer); document.activeElement?.blur()
+   if (pressed('voice')) {
+-    if (!radio.src.endsWith('/api/radio/apollo11')) radio.src = '/api/radio/apollo11'
++    if (!radio.src.endsWith('radio/apollo11.mp3')) radio.src = 'radio/apollo11.mp3'
+     radio.onplaying = () => softer(true); radio.onerror = null; radio.volume = .8
+     radio.currentTime = state?.hop?.radio ?? 0
+     radio.play().catch(() => {})
+@@ -1143,7 +949,7 @@
+ }
+ const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+ 
+-// ---- music, made by the server
++// ---- music, made by the graphics card
+ 
+ let sound = null, volume = null, song = '', running = null
+ const songs = new Map()
+@@ -1216,18 +1022,13 @@
+   $('bar').replaceChildren(...parts.map(p => { const d = el('div', null, { title: `${p.name}: ${p.ms.toFixed(2)} ms` }); d.style.cssText = `flex:${p.ms / (all || 1)} 0 0;background:${p.color}`; return d }))
+   $('key').replaceChildren(...parts.map(p => { const d = el('div'), i = el('i'); i.style.background = p.color; d.append(i, p.name, el('span', p.ms.toFixed(2))); return d }))
+   rows('stack', [
+-    ['Java on the GPU', `TornadoVM ${t.versions.tornadovm}, ${t.gpu.backend[0] + t.gpu.backend.slice(1).toLowerCase().replace('ptx', 'PTX')}`],
++    ['Java on the GPU', `TornadoVM ${t.versions.tornadovm}, ${t.gpu.backend === 'WEBGPU' ? 'WebGPU' : t.gpu.backend}`],
+     ['Kernels', `${Object.keys(t.steps).length} for each picture`],
+-    ['Answers', guide.state === 'READY' ? `${guide.model.replace(/(-UD)?-I?Q\d.*$/, '')} in jitLLM ${t.versions.jitllm}` : guide.state === 'LOADING' ? 'jitLLM is loading a model' : 'jitLLM, needs a model'],
+-    ['Voice', `Kokoro in jinfer ${t.versions.jinfer}, CPU`],
+-    t.voice.busy ? ['', 'Speaking a new story now'] : t.voice.last && ['', t.voice.last],
+-    eyes && ['Hands', `found with jitNN ${t.versions.jitnn}, GPU`],
++    ['Voice', `recorded with Kokoro in jinfer ${t.versions.jinfer}`],
+     ['Music', t.music || 'made with TornadoVM'],
+-    ['Web', `Quarkus ${t.versions.quarkus}`],
+-    ['JVM', `Java ${t.jvm.version}`],
+-    ['CPU load of it', `${number(t.jvm.cpu, 1)}% of ${t.jvm.cores} cores`],
+-    ['Java heap', mb(t.jvm.heap)]])
++    ['Java', 'compiled for the browser with TeaVM']])
+ }
++$('curve').hidden = true // a browser does not say how busy the GPU is
+ $('techhead').onclick = () => { const open = $('techhead').getAttribute('aria-expanded') !== 'true'; $('techhead').setAttribute('aria-expanded', open); $('techbody').hidden = !open }
+ if (innerWidth < 900) $('techhead').click()
+ 
+@@ -1240,7 +1041,7 @@
+ }
+ const link = (text, url) => url ? el('a', text, { href: url, target: '_blank', rel: 'noopener' }) : text
+ $('thanks').onclick = async () => {
+-  const c = await (await fetch('/api/credits')).json()
++  const { all, maps, photos } = await (await fetch('/api/credits')).json(), c = { ...all, maps, photos }
+   const list = texts => texts.map(t => el('p', t))
+   $('creditbody').replaceChildren(
+     ...list(c.thanks),
+--- a/src/main/resources/META-INF/resources/index.html
++++ b/src/main/resources/META-INF/resources/index.html
+@@ -122,38 +122,8 @@
+   </div>
+ </section>
+ 
+-<canvas id="palms" hidden></canvas>
+-<figure id="mirror" hidden>
+-  <video id="camera" muted playsinline></video>
+-  <figcaption id="seen"></figcaption>
+-</figure>
+-
+ <footer>
+   <p id="said" role="status">Starting</p>
+-  <section id="answer" class="tonight" aria-label="Answer" hidden>
+-    <button id="closeanswer" aria-label="Close the answer">×</button>
+-    <h2 id="asked"></h2>
+-    <p id="words" aria-live="polite"></p>
+-    <div id="basis"></div>
+-  </section>
+-  <form id="models" class="tonight" hidden>
+-    <button type="button" id="closemodels" aria-label="Close the models">×</button>
+-    <div id="trouble" role="alert" hidden><p></p><details><summary>What jitLLM said</summary><pre></pre></details></div>
+-    <p>The narrator answers with a language model that runs on your own computer. Choose one that you have, or download one.</p>
+-    <div id="shelf"><b id="where">On this computer</b><button type="button" id="up" title="The folder above" aria-label="The folder above" hidden>↑</button><input id="model" type="text" autocomplete="off" spellcheck="false" aria-label="Folder, or path of a model" hidden><button type="button" id="browse">Other folders</button></div>
+-    <div id="files" aria-label="Models on this computer"></div>
+-    <p id="get">Or download one</p>
+-    <ul>
+-      <li class="best"><b>Qwen3 4B</b> <span>2.5 GB</span><a href="https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf" target="_blank" rel="noopener">Download<i class="sr"> Qwen3 4B</i></a><p>Start with this one. Short and careful answers, after 1 to 3 seconds.</p></li>
+-      <li><b>Gemma 4 E2B</b> <span>5 GB</span><a href="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q8_0.gguf" target="_blank" rel="noopener">Download<i class="sr"> Gemma 4 E2B</i></a><p>The quickest here, after about a second, and it tells a little more.</p></li>
+-      <li><b>Llama 3.2 3B</b> <span>1.8 GB</span><a href="https://huggingface.co/mukel/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_0.gguf" target="_blank" rel="noopener">Download<i class="sr"> Llama 3.2 3B</i></a><p>The smallest download. Its answers are very short.</p></li>
+-      <li><b>Qwen4 35B</b> <span>32 GB</span><a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS" target="_blank" rel="noopener">Download<i class="sr"> Qwen4 35B</i></a><p>The best storyteller, but it thinks for 10 to 20 seconds. Needs 48 GB of memory. Two files: keep them in one folder.</p></li>
+-    </ul>
+-  </form>
+-  <form id="questions" class="tonight">
+-    <div id="ideas" hidden></div>
+-    <input id="question" type="text" maxlength="300" autocomplete="off" placeholder="Ask the narrator: Which moon has volcanoes?" aria-label="Ask the narrator a question about the solar system"><button id="ask">Ask</button><button type="button" id="choose" aria-expanded="false" aria-controls="models">Model</button>
+-  </form>
+   <nav id="planets" aria-label="Fly to"></nav>
+   <div id="chapters" hidden>
+     <div id="chaptertitle"><b id="title"></b><span id="when"></span></div>
+@@ -168,7 +138,7 @@
+       <button id="auto" aria-pressed="false">Computer</button><button id="again">Start again</button>
+     </div>
+     <div class="group" id="play" hidden><button id="pause" class="main">Pause</button><button id="back">Previous</button><button id="on">Next</button></div>
+-    <div class="group"><button id="tour" class="main">Grand Tour</button><button id="voice" aria-pressed="true">Voice on</button><button id="music" aria-pressed="true">Music on</button><button id="hands" aria-pressed="false">Use hands</button><button id="rocks" aria-pressed="true">Asteroids</button><button id="lines" aria-pressed="true">Orbits</button><button id="thanks">Credits</button></div>
++    <div class="group"><button id="tour" class="main">Grand Tour</button><button id="voice" aria-pressed="true">Voice on</button><button id="music" aria-pressed="true">Music on</button><button id="rocks" aria-pressed="true">Asteroids</button><button id="lines" aria-pressed="true">Orbits</button><button id="thanks">Credits</button></div>
+   </div>
+   <p id="count"></p>
+ </footer>
+--- a/src/main/resources/data/credits.json
++++ b/src/main/resources/data/credits.json
+@@ -57,16 +57,8 @@
+    "Made by this program: slow chords, and a bell for each planet from Mercury to Uranus when it has gone around the Sun once. Twelve seconds are a year. The notes were chosen because they sound well together, they are not a measurement."
+   ],
+   [
+-   "Your hands",
+-   "The pictures of the camera go to the demo on your own computer and nowhere else, and none is kept. Two networks look for hands in them, and they can be wrong, for example in bad light."
+-  ],
+-  [
+    "Under the hood",
+    "Everything there is measured while you watch. The load and the memory are those of the whole GPU, also from other programs. The times of the kernels come from TornadoVM's profiler, which looks at one picture in ninety."
+-  ],
+-  [
+-   "Answers",
+-   "A language model writes them on your computer, from the facts in this program and nothing from the internet. The facts that it was given are shown below each answer. It can still make mistakes."
+   ]
+  ],
+  "data": [
+@@ -292,37 +284,9 @@
+    "url": "https://github.com/beehive-lab/TornadoVM"
+   },
+   {
+-   "name": "jitNN",
+-   "by": "Beestream",
+-   "for": "Finds your hands in the pictures of the camera, on the GPU",
+-   "license": "Apache 2.0",
+-   "url": "https://github.com/beestream-ai/jitNN"
+-  },
+-  {
+-   "name": "MediaPipe Hands",
+-   "by": "Google, as ONNX files of OpenCV Zoo",
+-   "for": "The two networks that find hands and fingers",
+-   "license": "Apache 2.0",
+-   "url": "https://github.com/opencv/opencv_zoo"
+-  },
+-  {
+-   "name": "Quarkus",
+-   "by": "the Quarkus community",
+-   "for": "Web server and WebSockets",
+-   "license": "Apache 2.0",
+-   "url": "https://quarkus.io"
+-  },
+-  {
+-   "name": "jitLLM",
+-   "by": "Beehive Lab, The University of Manchester",
+-   "for": "Runs the language model on the GPU, for the narrator's answers",
+-   "license": "Apache 2.0",
+-   "url": "https://github.com/beehive-lab/jitllm"
+-  },
+-  {
+    "name": "jinfer and jam",
+    "by": "qxotic",
+-   "for": "Runs the narrator in Java, on the CPU",
++   "for": "Recorded the narrator, in Java",
+    "license": "Apache 2.0",
+    "url": "https://github.com/qxoticai"
+   },
+@@ -336,7 +300,7 @@
+   {
+    "name": "Misaki",
+    "by": "hexgrad",
+-   "for": "How to pronounce the stories, and its dictionary for the answers",
++   "for": "How to pronounce the stories",
+    "license": "Apache 2.0",
+    "url": "https://github.com/hexgrad/misaki"
+   },
+@@ -348,11 +312,11 @@
+    "url": "https://github.com/mikepapadim/cut-me-a-trailer"
+   },
+   {
+-   "name": "OpenJDK 25",
+-   "by": "the OpenJDK community",
+-   "for": "The Java that runs all of it",
+-   "license": "GPL 2 with Classpath Exception",
+-   "url": "https://openjdk.org"
++   "name": "TeaVM",
++   "by": "Alexey Andreev and others",
++   "for": "Turns the Java into JavaScript",
++   "license": "Apache 2.0",
++   "url": "https://teavm.org"
+   }
+  ]
+-}
+\ No newline at end of file
++}

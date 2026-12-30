@@ -32,8 +32,18 @@ public final class Support {
     private static final Set<String> SMALL = Set.of("java/util/concurrent/ThreadFactory", "java/util/concurrent/RejectedExecutionException", "java/util/concurrent/TimeoutException", "java/util/concurrent/CompletionException", "java/util/concurrent/BrokenBarrierException", "java/lang/invoke/LambdaMetafactory", "java/lang/invoke/StringConcatFactory",
             "java/security/InvalidKeyException", "java/nio/BufferUnderflowException", "java/nio/BufferOverflowException");
 
+    /** Finds what is on the classpath, and the JDK's own classes too: inside of Maven, only getResource knows them, and TeaVM asks getResources. */
+    static final ClassLoader LOADER = new ClassLoader(Support.class.getClassLoader()) {
+        @Override
+        public java.util.Enumeration<java.net.URL> getResources(String name) throws IOException {
+            var all = getParent().getResources(name);
+            var one = all.hasMoreElements() || !name.startsWith("java/") ? null : getResource(name);
+            return one == null ? all : java.util.Collections.enumeration(Set.of(one));
+        }
+    };
+
     private final Code code;
-    private final ClasspathClassHolderSource teavm = new ClasspathClassHolderSource(new ReferenceCache());
+    private final ClasspathClassHolderSource teavm = new ClasspathClassHolderSource(new org.teavm.parsing.ClasspathResourceProvider(LOADER), new ReferenceCache(), LOADER);
     private final Map<String, ClassNode> runtime = new HashMap<>();
     private final Map<String, String> places = new HashMap<>();
 
@@ -42,12 +52,12 @@ public final class Support {
     }
 
     private static boolean exists(String name) {
-        return Support.class.getClassLoader().getResource(name + ".class") != null;
+        return LOADER.getResource(name + ".class") != null;
     }
 
     private ClassNode runtime(String name) {
         return runtime.computeIfAbsent(name, n -> {
-            try (InputStream in = Support.class.getClassLoader().getResourceAsStream(n + ".class")) {
+            try (InputStream in = LOADER.getResourceAsStream(n + ".class")) {
                 if (in == null) {
                     return null;
                 }

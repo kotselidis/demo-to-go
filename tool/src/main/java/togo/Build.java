@@ -256,7 +256,7 @@ public final class Build {
         tool.getTransformers().add(Mend.class.getName());
         tool.setLog(new EmptyTeaVMToolLog());
         try {
-            tool.setClassLoader(new URLClassLoader(new URL[] {classes.toUri().toURL()}, Build.class.getClassLoader()));
+            tool.setClassLoader(new URLClassLoader(new URL[] {classes.toUri().toURL()}, Support.LOADER));
             tool.generate();
         } catch (TeaVMToolException | java.net.MalformedURLException e) {
             throw new IllegalStateException("TeaVM failed", e);

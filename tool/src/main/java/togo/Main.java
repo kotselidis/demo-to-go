@@ -224,7 +224,7 @@ public final class Main {
         return 0;
     }
 
-    private static final Map<String, String> TYPES = Map.ofEntries(Map.entry("html", "text/html; charset=utf-8"), Map.entry("js", "text/javascript; charset=utf-8"), Map.entry("mjs", "text/javascript; charset=utf-8"), Map.entry("css", "text/css; charset=utf-8"), Map.entry("json", "application/json"), Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"), Map.entry("jpg", "image/jpeg"), Map.entry("webp", "image/webp"), Map.entry("wgsl", "text/plain; charset=utf-8"), Map.entry("wasm", "application/wasm"));
+    private static final Map<String, String> TYPES = Map.ofEntries(Map.entry("html", "text/html; charset=utf-8"), Map.entry("js", "text/javascript; charset=utf-8"), Map.entry("mjs", "text/javascript; charset=utf-8"), Map.entry("css", "text/css; charset=utf-8"), Map.entry("json", "application/json"), Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"), Map.entry("jpg", "image/jpeg"), Map.entry("webp", "image/webp"), Map.entry("mp3", "audio/mpeg"), Map.entry("mp4", "video/mp4"), Map.entry("wgsl", "text/plain; charset=utf-8"), Map.entry("wasm", "application/wasm"));
 
     static HttpServer serve(Path project, int port) throws IOException {
         var site = (Files.isDirectory(project.resolve("target/site")) ? project.resolve("target/site") : project).toRealPath();
@@ -250,9 +250,30 @@ public final class Main {
                 ask.getResponseHeaders().set("Content-Type", TYPES.getOrDefault(name.substring(name.lastIndexOf('.') + 1), "application/octet-stream"));
                 ask.getResponseHeaders().set("Cache-Control", "no-cache");
                 boolean head = ask.getRequestMethod().equals("HEAD");
-                ask.sendResponseHeaders(200, head ? -1 : Files.size(file) == 0 ? -1 : Files.size(file));
-                if (!head) {
-                    Files.copy(file, ask.getResponseBody());
+                ask.getResponseHeaders().set("Accept-Ranges", "bytes");
+                long size = Files.size(file), from = 0, to = size - 1;
+                var part = java.util.regex.Pattern.compile("bytes=(\\d{1,18})-(\\d{0,18})").matcher(String.valueOf(ask.getRequestHeaders().getFirst("Range")));
+                boolean some = part.matches(); // sound and films ask for the part that is played
+                if (some) {
+                    from = Long.parseLong(part.group(1));
+                    to = part.group(2).isEmpty() ? to : Math.min(to, Long.parseLong(part.group(2)));
+                    if (from > to) {
+                        ask.getResponseHeaders().set("Content-Range", "bytes */" + size);
+                        ask.sendResponseHeaders(416, -1);
+                        return;
+                    }
+                    ask.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + size);
+                }
+                long length = to - from + 1;
+                ask.sendResponseHeaders(some ? 206 : 200, head || length == 0 ? -1 : length);
+                if (!head && length > 0) {
+                    try (var in = Files.newInputStream(file)) {
+                        in.skipNBytes(from);
+                        var piece = new byte[1 << 16];
+                        for (int n; length > 0 && (n = in.read(piece, 0, (int) Math.min(piece.length, length))) > 0; length -= n) {
+                            ask.getResponseBody().write(piece, 0, n);
+                        }
+                    }
                 }
             }
         });

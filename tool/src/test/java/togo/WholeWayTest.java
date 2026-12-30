@@ -118,6 +118,30 @@ class WholeWayTest {
         assertFalse(Files.exists(to.resolve("target/site")));
     }
 
+    /** Browsers ask for a part of a file when the visitor jumps to another place in a sound or a film. */
+    @Test
+    void sendsPartsOfAFile() throws Exception {
+        var site = Files.createDirectories(folder.resolve("target/site"));
+        Files.writeString(site.resolve("index.html"), "<p>Listen</p>");
+        Files.writeString(site.resolve("sound.mp3"), "0123456789");
+        var server = Main.serve(folder, 0);
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var place = java.net.URI.create("http://localhost:" + server.getAddress().getPort() + "/sound.mp3");
+            var asked = new java.util.LinkedHashMap<String, String>();
+            for (String range : List.of("bytes=2-4", "bytes=7-", "bytes=8-99", "bytes=10-", "")) {
+                var ask = java.net.http.HttpRequest.newBuilder(place);
+                if (!range.isEmpty()) {
+                    ask.header("Range", range);
+                }
+                var answer = http.send(ask.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                asked.put(range, answer.statusCode() + " " + answer.body() + " " + answer.headers().firstValue("Content-Range").orElse(""));
+            }
+            assertEquals(List.of("206 234 bytes 2-4/10", "206 789 bytes 7-9/10", "206 89 bytes 8-9/10", "416  bytes */10", "200 0123456789 "), List.copyOf(asked.values()));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void writesOnlyIntoANewFolder() throws Exception {
         Files.writeString(folder.resolve("mine.txt"), "mine");

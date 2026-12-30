@@ -71,7 +71,7 @@ There are three ways, and they can be combined:
   file data/stars.bin: https://example.org/stars.bin
   ```
 
-There are three recipes in [recipes](recipes), and this is how to use one:
+There are four recipes in [recipes](recipes), and this is how to use one:
 
 ```bash
 ./togo convert ../baby1948 --recipe recipes/baby1948 -o ../baby1948-web
@@ -91,8 +91,9 @@ These run in the browser. Each one was compared with the original on the JVM, on
 | baby1948 | with a recipe | 8 of 8 | 5.4 MB | The whole memory of 1,048,576 machines after 6,000 instructions is identical. No value in four pictures differs by more than 1 of 255 |
 | a-brain-in-a-jar | with a recipe | 7 of 7 | 167 MB | The spikes of all 138,639 neurons over 200 steps are identical, and so is the picture |
 | manchester | with a recipe | 7 of 7 | 246 MB | All maps, heights, houses and walls that go to the graphics card are identical. In ten pictures of the film, no value differs by more than 15 of 255, and the mean difference is below 0.25 |
+| our-juniverse | with a recipe | 22 of 22 | 187 MB | The 3D models are identical, and the music differs by at most 1 of 32,767. The same texts, eclipse and number of safe landings, and two of 13 pictures of the sky are identical in the middle. The orbits of the asteroids are rounded: today that moves a typical one by about 500 km |
 
-What visitors of these versions miss: in baby1948 the narrator has his own voice only in the tutorial, which was recorded, and speaks about running programs with a voice of the visitor's computer, the page does not say how busy the computer is, and "Find a program" compares the GPU with plain Java on one core, not with the Vector API on all cores. The brain needs about 1 GB of memory, which is too much for most phones. Manchester needs several GB, and about 27 seconds to start instead of 9.
+What visitors of these versions miss: in baby1948 the narrator has his own voice only in the tutorial, which was recorded, and speaks about running programs with a voice of the visitor's computer, the page does not say how busy the computer is, and "Find a program" compares the GPU with plain Java on one core, not with the Vector API on all cores. The brain needs about 1 GB of memory, which is too much for most phones. Manchester needs several GB, and about 27 seconds to start instead of 9. In our-juniverse nobody answers questions, hands do not steer, and the narrator speaks about the sky above a town with a voice of the visitor's computer; everything else was recorded. It needs up to 3 GB of memory while it starts, which takes about 15 seconds.
 
 These do not convert as they are. All were checked, none was changed:
 
@@ -101,7 +102,6 @@ These do not convert as they are. All were checked, none was changed:
 | planets-heartbeat | 6 of 6 | 4 | Live data over raw sockets, and a neural network (jitNN) that listens |
 | edit-the-universe | 7 of 7 | 4 | Compiles the visitor's law of gravity with `javac` while it runs, and asks a language model (jitLLM) |
 | beat-the-machine | 1 of 1 | 9 | The forecasts of jitCast, which are the point of the demo, and a room for several phones, which needs a server |
-| our-juniverse | 21 of 22 | 15 | A language model, a voice, pictures and sound that the server fetches for the page, and smaller things |
 | big-jar-bang | 9 of 9 | 19 | Starts and watches other JVMs, which is its point. Also a voice and neural networks |
 | voxelflow | | | A Minecraft mod: there is no web page and no Maven build |
 

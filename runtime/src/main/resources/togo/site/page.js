@@ -71,11 +71,12 @@
     summary { cursor: pointer; padding: 6px 12px } ul { margin: 0; padding: 2px 14px 10px 28px } li { margin: 3px 0 } a { color: #8ab4f8; overflow-wrap: anywhere } details[open] { max-height: 50vh; overflow: auto }
     p { padding: 8px 12px; border-color: #d66; cursor: pointer }
   </style>`
-  const SPOTS = [['left', 'bottom'], ['right', 'bottom'], ['left', 'top'], ['right', 'top'], ['center', 'bottom'], ['center', 'top'], ['left', 'middle'], ['right', 'middle']]
+  const SPOTS = [['left', 'bottom'], ['right', 'bottom'], ['left', 'top'], ['right', 'top'], ['center', 'bottom'], ['center', 'top'], ['left', 'middle'], ['right', 'middle'],
+    ...[75, 25, 62, 38].flatMap(y => [['right', y + '%'], ['left', y + '%']])]
   let spot = -1
   const put = ([x, y]) => Object.assign(note.style, {
-    left: x === 'left' ? '12px' : x === 'center' ? '50%' : '', right: x === 'right' ? '12px' : '', top: y === 'top' ? '12px' : y === 'middle' ? '50%' : '', bottom: y === 'bottom' ? '12px' : '',
-    transform: `translate(${x === 'center' ? '-50%' : 0}, ${y === 'middle' ? '-50%' : 0})`
+    left: x === 'left' ? '12px' : x === 'center' ? '50%' : '', right: x === 'right' ? '12px' : '', top: y === 'top' ? '12px' : y === 'middle' ? '50%' : y.endsWith('%') ? y : '', bottom: y === 'bottom' ? '12px' : '',
+    transform: `translate(${x === 'center' ? '-50%' : 0}, ${y === 'middle' || y.endsWith('%') ? '-50%' : 0})`
   })
   /** What people read or press: the note must not cover it. */
   const taken = () => {

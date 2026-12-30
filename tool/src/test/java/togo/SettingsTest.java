@@ -1,6 +1,7 @@
 package togo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,5 +44,27 @@ class SettingsTest {
     @Test
     void refusesWhatItDoesNotKnow() {
         assertThrows(Problem.Stop.class, () -> read("leaveout demo.Voice: Silent.\n"));
+    }
+
+    /** Inside of Maven, getResources does not find the classes of the JDK. The build needs some of them. */
+    @Test
+    void findsClassesOfTheJdkAlsoInsideMaven() throws Exception {
+        var urls = new java.util.ArrayList<java.net.URL>();
+        for (String place : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) {
+            urls.add(java.nio.file.Path.of(place).toUri().toURL());
+        }
+        try (var maven = new java.net.URLClassLoader(urls.toArray(java.net.URL[]::new), ClassLoader.getPlatformClassLoader()) {
+            @Override
+            public java.util.Enumeration<java.net.URL> getResources(String name) throws java.io.IOException {
+                return findResources(name);
+            }
+        }) {
+            var field = maven.loadClass("togo.Support").getDeclaredField("LOADER");
+            field.setAccessible(true);
+            var loader = (ClassLoader) field.get(null);
+            assertFalse(maven.getResources("java/util/concurrent/ThreadFactory.class").hasMoreElements());
+            assertTrue(loader.getResources("togo/Support.class").hasMoreElements());
+            assertEquals(1, java.util.Collections.list(loader.getResources("java/util/concurrent/ThreadFactory.class")).size());
+        }
     }
 }
