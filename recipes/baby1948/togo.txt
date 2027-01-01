@@ -1,4 +1,4 @@
 note: This is a web version of an original program, Baby1948, which runs on a JVM with TornadoVM: https://github.com/kotselidis/baby1948
-leave out demo.baby.Voice: The narrator reads the tutorial with the voice of the original, which was recorded. What he says about a running program changes each time, so there he speaks with a voice of your own computer. If it has no English voice, you can read what he says.
+leave out demo.baby.Voice: The narrator reads the tutorial and the first story with the voice of the original, which was recorded. What he says about a running program changes each time, and so do the other stories, so there he speaks with a voice of your own computer. If it has no English voice, you can read what he says.
 note: "Find a program" compares the GPU with one core of the CPU and plain Java. The original also uses all cores, and the Vector API.
 note: The page does not say how busy the GPU and the CPU are, because a browser does not tell.

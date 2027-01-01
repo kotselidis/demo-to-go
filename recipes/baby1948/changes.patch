@@ -1,3 +1,72 @@
+--- a/src/main/java/demo/baby/Crowd.java
++++ b/src/main/java/demo/baby/Crowd.java
+@@ -5,7 +5,7 @@
+ import java.util.concurrent.CancellationException;
+ import java.util.concurrent.CompletableFuture;
+ import java.util.concurrent.ExecutionException;
+-import java.util.concurrent.SynchronousQueue;
++import java.util.concurrent.LinkedBlockingQueue;
+ import java.util.concurrent.TimeUnit;
+ import java.util.function.IntBinaryOperator;
+ import uk.ac.manchester.tornado.api.KernelContext;
+@@ -30,10 +30,21 @@
+     private final List<int[]> programs = new ArrayList<>();
+     private final List<int[]> wires = new ArrayList<>(); // from where, and how many
+     private final List<Work> works = new ArrayList<>();
+-    private final SynchronousQueue<Job> jobs = new SynchronousQueue<>();
++    private final LinkedBlockingQueue<Job> jobs = new LinkedBlockingQueue<>();
+     private final int[] fresh = new int[FRESH * (LINES + 1)];
+     private int loaded;
+ 
++    // machines with the same work share their program here, which saves much memory
++    private final int[][] times = new int[255][];
++    private final java.util.Map<Integer, int[]> adds = new java.util.HashMap<>();
++
++    private int[] times(int weight) {
++        if (times[weight + 127] == null) {
++            times[weight + 127] = Sums.times(weight);
++        }
++        return times[weight + 127];
++    }
++
+     /** @param weights rows of numbers from -127 to 127, or null if they come later @param input which input each weight multiplies */
+     Work plan(String name, int rows, int across, byte[] weights, IntBinaryOperator input) {
+         var first = new int[LEVELS];
+@@ -42,7 +53,7 @@
+         count[0] = rows * across;
+         for (int r = 0; r < rows; r++) {
+             for (int c = 0; c < across; c++) {
+-                programs.add(Sums.times(weights == null ? 0 : weights[r * across + c]));
++                programs.add(times(weights == null ? 0 : weights[r * across + c]));
+                 wires.add(new int[] {-1 - input.applyAsInt(r, c), 0});
+             }
+         }
+@@ -55,7 +66,7 @@
+             for (int r = 0; r < rows; r++) {
+                 for (int c = 0; c < next; c++) {
+                     int many = Math.min(Sums.MOST, width - c * Sums.MOST);
+-                    programs.add(Sums.add(many));
++                    programs.add(adds.computeIfAbsent(many, Sums::add));
+                     wires.add(new int[] {first[level - 1] + r * width + c * Sums.MOST, many});
+                 }
+             }
+@@ -87,7 +98,7 @@
+     void program(int machine, int weight) {
+         int at = loaded++ * (LINES + 1);
+         fresh[at] = machine;
+-        System.arraycopy(Sums.times(weight), 0, fresh, at + 1, LINES);
++        System.arraycopy(times(weight), 0, fresh, at + 1, LINES);
+     }
+ 
+     /** Waits until the machines have done it. */
+@@ -103,6 +114,7 @@
+     }
+ 
+     void forget() {
++        jobs.clear();
+         loaded = 0;
+     }
+ 
 --- a/src/main/java/demo/baby/Engine.java
 +++ b/src/main/java/demo/baby/Engine.java
 @@ -7,15 +7,12 @@
@@ -88,8 +157,8 @@
 -        return said;
      }
  }
---- a/src/main/java/demo/baby/Hunt.java
-+++ b/src/main/java/demo/baby/Hunt.java
+--- a/src/main/java/demo/baby/Hunt.java	2027-01-01 13:19:48
++++ b/src/main/java/demo/baby/Hunt.java	2027-01-01 13:19:48
 @@ -1,10 +1,5 @@
  package demo.baby;
  
@@ -221,8 +290,8 @@
          }
      }
  }
---- a/src/main/java/demo/baby/HuntSocket.java
-+++ b/src/main/java/demo/baby/HuntSocket.java
+--- a/src/main/java/demo/baby/HuntSocket.java	2027-01-01 13:19:48
++++ b/src/main/java/demo/baby/HuntSocket.java	2027-01-01 13:19:48
 @@ -10,7 +10,7 @@
  import org.jboss.logging.Logger;
  import tools.jackson.databind.ObjectMapper;
@@ -241,10 +310,42 @@
              }
              for (var runner : runners) {
                  if (runner.name.equals("gpu")) {
+--- a/src/main/java/demo/baby/Machines.java
++++ b/src/main/java/demo/baby/Machines.java
+@@ -39,6 +39,7 @@
+     private TornadoExecutionResult last;
+     long instructions, standing, done;
+     private int logged;
++    private boolean dressed;
+ 
+     Machines() {
+         this(true, id -> Programs.first(number(id)));
+@@ -190,6 +191,10 @@
+     void dress(boolean story) {
+         which.set(0, story ? 1 : 0);
+         plan.withGraph(DRESS).execute();
++        if (story && !dressed) {
++            dressed = true;
++            togo.web.Resources.giveBack(scripts); // from now on only the graphics card needs them
++        }
+     }
+ 
+     /** The machines of the story do one thing, and the others wait. @return if it was measured, what the profiler wrote, or else an empty text */
+--- a/src/main/java/demo/baby/Teller.java
++++ b/src/main/java/demo/baby/Teller.java
+@@ -127,7 +127,7 @@
+     private static byte[] together(Table... all) {
+         var out = new ByteArrayOutputStream();
+         for (var t : all) {
+-            out.writeBytes(t.whole);
++            out.write(t.whole, 0, t.whole.length);
+         }
+         return out.toByteArray();
+     }
 --- a/src/main/resources/META-INF/resources/app.js
 +++ b/src/main/resources/META-INF/resources/app.js
-@@ -215,7 +215,7 @@
- $('webcam').onclick = () => film ? stopFilm() : startFilm()
+@@ -217,7 +217,7 @@
+ $('webcam').onclick = () => { if (film) return stopFilm(); tale?.end(); startFilm() }
  
  // ---- find a program
 -const NAMES = { gpu: 'GPU, TornadoVM', plain: 'CPU, plain Java', vectors: 'CPU, Vector API' }
@@ -252,7 +353,7 @@
  let race = {}, sought = 0
  const million = n => n < 1e6 ? count(n) : (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' million'
  $('find').onsubmit = e => {
-@@ -234,7 +234,7 @@
+@@ -236,7 +236,7 @@
      const g = race.gpu
      $('outcome').textContent = !g.over ? `${million(g.tried)} programs tried` : g.found ? `Number ${count(g.tried)} gives ${sought}. The machine in the middle has it now.` : `Nothing among ${million(g.tried)} programs.`
      if (news.way === 'gpu' && news.found) { load(news.program, news.program.map((w, n) => n > 0 && n < 10 && codeOf(w) !== null)); $('speed').value = '0.0012'; if (isOut() || others() > .05) { const [x, y] = middle(chosen); go(nearest(), x, y, 5) } }
@@ -261,9 +362,9 @@
    }
  }
  $('about').onclick = () => { $('real').showModal(); $('real').scrollTop = 0 }
---- a/src/main/resources/META-INF/resources/index.html
-+++ b/src/main/resources/META-INF/resources/index.html
-@@ -106,12 +106,12 @@
+--- a/src/main/resources/META-INF/resources/index.html	2027-01-01 13:19:48
++++ b/src/main/resources/META-INF/resources/index.html	2027-01-01 13:20:11
+@@ -116,12 +116,12 @@
      <dt>The program</dt><dd>It looks for the highest factor of a number, by trying one after the other and only with subtraction. The original of 21 June 1948 is lost. This is the version that its author Tom Kilburn and Geoff Tootill reconstructed in 1996. For the numbers that were tried in 1948 it takes as many instructions as Tootill published.</dd>
      <dt>The numbers</dt><dd>The one in the middle has 262,144, the most famous one from 1948. The others have numbers between 2 and 20,001, and get a new one when they are done. A machine that has just finished lights up.</dd>
      <dt>The big picture</dt><dd>The program does not need 632 of the 1,024 bits. They are free, so the picture is there. The wall shows the memory of the machine in the middle: each of its dots is made of 1,024 machines. The answers stay right.</dd>
@@ -275,11 +376,11 @@
      <dt>Your program</dt><dd>It runs on the GPU like all the others, on the machine in the middle. The Baby had no list like this one and no names such as LDN: people switched on each bit by hand, with the buttons under the screen. The names came later.</dd>
 -    <dt>The narrator</dt><dd>A synthetic voice: Kokoro, a speech network with 82 million parameters, which runs on the CPU of this computer. Nothing goes out. The man is British, and the demo gives him vowels of the north of England, such as in "up", "last" and "one". It is not the voice of a real person from Manchester.</dd>
 -    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and the CPU go through the same programs in the same order, one after the other, for 10 seconds at most, and both ways on the CPU use all its cores. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
-+    <dt>The narrator</dt><dd>The tutorial was recorded with <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noopener">Kokoro</a>, a speech network, in Java with <a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>. What he says about a running program is new each time. There the browser speaks, with an English voice of this computer, and a British one if there is one. So he sounds different in these places, and on each computer. Voices that would send the text to a server are not used.</dd>
++    <dt>The narrator</dt><dd>The tutorial and the first story were recorded with <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noopener">Kokoro</a>, a speech network, in Java with <a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>. What he says about a running program is new each time, and so are the other stories. There the browser speaks, with an English voice of this computer, and a British one if there is one. So he sounds different in these places, and on each computer. Voices that would send the text to a server are not used.</dd>
 +    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and one core of the CPU go through the same programs in the same order, one after the other, for 10 seconds at most. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
+     <dt>The story</dt><dd>A very small language model, stories260K by Andrej Karpathy, with about 260,000 weights. It only knows short stories for children, and often they make little sense. Each weight is turned into its own program for a Baby, with 29 instructions at most, because the Baby can only subtract. Other Babies add up what those have found. What the model remembers of the story becomes programs too. Each Baby calculates exactly as in 1948, but they could not have worked together: here the GPU carries the numbers from one to the next, and that is not counted in the speed. Java does what is left: roots, exponentials, and about 5 of 100 multiplications. The weights are rounded to 8 bits.</dd>
      <dt>The screen</dt><dd>Real: a dot for a zero, a dash for a one, the lowest bit on the left, and the line in use is brighter. The real one shows such a square in its round glass too. Made up: the glow, that the screen is in the photo, and that from far away everything is shown brighter.</dd>
    </dl>
-   <h2>Thanks to</h2>
 --- a/src/main/resources/META-INF/resources/program.js
 +++ b/src/main/resources/META-INF/resources/program.js
 @@ -3,7 +3,7 @@
@@ -324,7 +425,7 @@
  function happened(line, word, a, now) {
    const f = word >>> 13 & 7, s = word & 31, next = now.line + 1 & 31
    return `Line ${line} ` + [`jumps to line ${next}.`, `jumps to line ${next}.`, `loads line ${s} and turns the sign: ${minus(now.a)}.`, `stores ${minus(now.a)} in line ${s}.`,
-@@ -191,29 +167,70 @@
+@@ -192,29 +168,70 @@
  $('program').onclick = () => { if (programming) { teach(-1); program(false); $('speed').value = '1'; if (now.stopped) restart() } else program(true) }
  
  // ---- the narrator
@@ -407,7 +508,7 @@
  /** Lights up the sentence that is being said, and shows the frames that belong to it. @param n null when nobody speaks */
  function follow(where, n) {
    document.querySelectorAll('.said').forEach(s => s.classList.remove('said'))
-@@ -228,30 +245,32 @@
+@@ -229,30 +246,32 @@
    put($('listen'), 'Quiet')
    const slow = setTimeout(() => { if (mine === telling) $('voicing').textContent = 'The narrator is getting ready' }, 700)
    try {
@@ -449,12 +550,12 @@
 +    $('voicing').textContent = e.name === 'NotAllowedError' ? 'Your browser blocked the voice. Press Listen.' : 'This browser has no English voice of its own. You can read along.'
    } finally { clearTimeout(slow); if (mine === telling) talking = false }
  }
--$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (!on) air?.suspend(); if (!on) hush(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
-+$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (on) speaker(); else air?.suspend(); if (!on) hush(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
+-$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (!on) air?.suspend(); if (!on) hush(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
++$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (on) speaker(); else air?.suspend(); if (!on) hush(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
  
  // ---- the tutorial
  let lessons = [], at = -1, solved = false, about = ''
-@@ -280,10 +299,7 @@
+@@ -282,10 +301,7 @@
      having = s.id
    }
    changed = false
@@ -466,7 +567,7 @@
  }
  /** Looks if the visitor has done what the lesson asks for. */
  function lesson() {
-@@ -339,10 +355,11 @@
+@@ -341,10 +357,11 @@
  }
  function tech({ gpu, kernels, versions, java, cpu, cores, heap }) {
    if (!gpu) return
@@ -479,7 +580,7 @@
    curve.push(Math.max(0, gpu.load)); if (curve.length > 60) curve.shift()
    const c = $('curve').getContext('2d'), x = i => 260 - (curve.length - 1 - i) * 4.4, y = v => 65 - v * .62
    c.clearRect(0, 0, 260, 68); c.beginPath(); curve.forEach((v, i) => c.lineTo(x(i), y(v)))
-@@ -351,7 +368,7 @@
+@@ -353,7 +370,7 @@
    $('bar').replaceChildren(...parts.map(p => { const d = cell('div', ''); d.title = `${p.name}: ${p.ms.toFixed(2)} ms`; d.style.cssText = `flex: ${p.ms / (whole || 1)} 0 0; background: ${p.color}`; return d }))
    if ($('techbody').hidden) return
    $('key').replaceChildren(...parts.map(p => { const d = cell('div', ''), i = cell('i', ''); i.style.background = p.color; d.append(i, p.name, cell('span', p.ms.toFixed(2) + ' ms')); return d }))
@@ -488,3 +589,58 @@
  }
  $('more').onclick = () => { const open = $('techbody').hidden; $('techbody').hidden = !open; $('more').setAttribute('aria-expanded', open); $('more').textContent = open ? 'Less' : 'More' }
  
+--- a/src/main/resources/META-INF/resources/story.js	2027-01-01 13:19:48
++++ b/src/main/resources/META-INF/resources/story.js	2027-01-01 13:20:11
+@@ -8,7 +8,7 @@
+   const mine = tale = { text: '', over: false, pieces: [], born: 0, told: 0, voice: 0, says: '',
+     /** @param begin how it begins */
+     tell(begin, luck) {
+-      hush(); Object.assign(this, { text: '', over: false, pieces: [], born: performance.now(), told: 0 })
++      hush(); Object.assign(this, { luck, text: '', over: false, pieces: [], born: performance.now(), told: 0 })
+       $('told').replaceChildren(); $('how').textContent = 'All machines get their programs'
+       line.send(JSON.stringify({ begin, luck }))
+       if (pressed('voice')) this.recite()
+@@ -27,28 +27,30 @@
+     async recite() {
+       hush()
+       const me = telling, gone = () => me !== telling || tale !== mine
+-      let end = 0
+       try {
++        const files = this.luck ? {} : await recorded // the first story is always the same
++        if (gone()) return
++        speaker().catch(() => {})
++        let man
+         while (!gone()) {
+           const all = this.sentences()
+           if (this.told >= all.length) { if (this.over) break; await wait(.1); continue }
+-          const n = this.told, piece = await sound(all[n].trim())
++          const n = this.told, text = all[n].trim(), after = all[n + 1]?.trim()
++          const begins = () => { if (!gone()) { follow($('told'), n); $('told').children[n]?.scrollIntoView({ block: 'nearest' }) } }
++          if (files[after]) piece(files[after]).catch(() => {}) // so that it is ready
++          const sound = files[text] && await piece(files[text]).catch(() => null)
+           if (gone()) return
+-          if (all[n + 1]) sound(all[n + 1].trim()).catch(() => {}) // so that it is ready
+-          if (air.state !== 'running') await Promise.race([speaker(), wait(1)])
++          if (sound) await play(sound, begins)
++          else {
++            man ??= await findVoice()
++            if (gone()) return
++            await speak(text, man, begins)
++          }
+           if (gone()) return
+-          if (air.state !== 'running') throw new DOMException('', 'NotAllowedError')
+-          const begin = Math.max(air.currentTime + .02, end), source = new AudioBufferSourceNode(air, { buffer: piece })
+-          source.connect(loud); source.start(begin); saying = source; end = begin + piece.duration
+-          await wait(begin - air.currentTime + (air.outputLatency || 0))
+-          if (gone()) return
+-          follow($('told'), n); $('told').children[n]?.scrollIntoView({ block: 'nearest' })
+-          await wait(end - air.currentTime - .05)
+-          if (gone()) return
+           this.told = n + 1
+         }
+         if (!gone()) follow(null)
+-      } catch (e) { if (!gone()) { follow(null); this.trouble = e.name === 'NotAllowedError' ? 'Your browser blocked the voice. Press Voice on twice.' : 'The narrator cannot speak now. You can read along.' } }
++      } catch (e) { if (!gone()) { follow(null); this.trouble = e.name === 'NotAllowedError' ? 'Your browser blocked the voice. Press Voice on twice.' : 'This browser has no English voice of its own. You can read along.' } }
+     },
+     /** What the chosen machine has in its store; its instructions end with STP. */
+     adopt() {
