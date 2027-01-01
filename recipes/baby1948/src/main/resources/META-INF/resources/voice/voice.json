@@ -79,5 +79,15 @@
  "Lily's mom said, \"Don't worry, Lily.": "78.mp3",
  "I will help you.\"": "79.mp3",
  "Lily smiled and said, \"I'm sorry, Lily.": "80.mp3",
- "Her mom smiled and said, \"I'm sorry, Lily.": "81.mp3"
+ "Her mom smiled and said, \"I'm sorry, Lily.": "81.mp3",
+ "Here the Babies are a language model: the same kind of program as a chatbot, only very small.": "82.mp3",
+ "It has learned from short stories for children, and can only write more of them.": "83.mp3",
+ "It writes by guessing.": "84.mp3",
+ "It looks at the story so far, works out which piece of a word probably comes next, adds it, and begins again.": "85.mp3",
+ "You will see its guesses under the story.": "86.mp3",
+ "Each piece takes hundreds of thousands of multiplications.": "87.mp3",
+ "Every Baby does a small part of them with its own little program, and lights up when it calculates.": "88.mp3",
+ "The model has five layers, from top to bottom.": "89.mp3",
+ "Each one looks back at the story and thinks about it.": "90.mp3",
+ "The last step chooses the next piece.": "91.mp3"
 }

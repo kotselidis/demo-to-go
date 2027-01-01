@@ -50,7 +50,7 @@
                      wires.add(new int[] {first[level - 1] + r * width + c * Sums.MOST, many});
                  }
              }
-@@ -87,7 +98,7 @@
+@@ -111,7 +122,7 @@
      void program(int machine, int weight) {
          int at = loaded++ * (LINES + 1);
          fresh[at] = machine;
@@ -59,7 +59,7 @@
      }
  
      /** Waits until the machines have done it. */
-@@ -103,6 +114,7 @@
+@@ -127,6 +138,7 @@
      }
  
      void forget() {
@@ -157,8 +157,8 @@
 -        return said;
      }
  }
---- a/src/main/java/demo/baby/Hunt.java	2027-01-01 13:19:48
-+++ b/src/main/java/demo/baby/Hunt.java	2027-01-01 13:19:48
+--- a/src/main/java/demo/baby/Hunt.java	2027-01-01 14:25:26
++++ b/src/main/java/demo/baby/Hunt.java	2027-01-01 14:25:26
 @@ -1,10 +1,5 @@
  package demo.baby;
  
@@ -290,8 +290,8 @@
          }
      }
  }
---- a/src/main/java/demo/baby/HuntSocket.java	2027-01-01 13:19:48
-+++ b/src/main/java/demo/baby/HuntSocket.java	2027-01-01 13:19:48
+--- a/src/main/java/demo/baby/HuntSocket.java	2027-01-01 14:25:26
++++ b/src/main/java/demo/baby/HuntSocket.java	2027-01-01 14:25:26
 @@ -10,7 +10,7 @@
  import org.jboss.logging.Logger;
  import tools.jackson.databind.ObjectMapper;
@@ -333,7 +333,7 @@
      /** The machines of the story do one thing, and the others wait. @return if it was measured, what the profiler wrote, or else an empty text */
 --- a/src/main/java/demo/baby/Teller.java
 +++ b/src/main/java/demo/baby/Teller.java
-@@ -127,7 +127,7 @@
+@@ -135,7 +135,7 @@
      private static byte[] together(Table... all) {
          var out = new ByteArrayOutputStream();
          for (var t : all) {
@@ -345,7 +345,7 @@
 --- a/src/main/resources/META-INF/resources/app.js
 +++ b/src/main/resources/META-INF/resources/app.js
 @@ -217,7 +217,7 @@
- $('webcam').onclick = () => { if (film) return stopFilm(); tale?.end(); startFilm() }
+ $('webcam').onclick = () => { if (film) return stopFilm(); endStory(); startFilm() }
  
  // ---- find a program
 -const NAMES = { gpu: 'GPU, TornadoVM', plain: 'CPU, plain Java', vectors: 'CPU, Vector API' }
@@ -362,9 +362,9 @@
    }
  }
  $('about').onclick = () => { $('real').showModal(); $('real').scrollTop = 0 }
---- a/src/main/resources/META-INF/resources/index.html	2027-01-01 13:19:48
-+++ b/src/main/resources/META-INF/resources/index.html	2027-01-01 13:20:11
-@@ -116,12 +116,12 @@
+--- a/src/main/resources/META-INF/resources/index.html	2027-01-01 14:25:26
++++ b/src/main/resources/META-INF/resources/index.html	2027-01-01 14:25:41
+@@ -124,12 +124,12 @@
      <dt>The program</dt><dd>It looks for the highest factor of a number, by trying one after the other and only with subtraction. The original of 21 June 1948 is lost. This is the version that its author Tom Kilburn and Geoff Tootill reconstructed in 1996. For the numbers that were tried in 1948 it takes as many instructions as Tootill published.</dd>
      <dt>The numbers</dt><dd>The one in the middle has 262,144, the most famous one from 1948. The others have numbers between 2 and 20,001, and get a new one when they are done. A machine that has just finished lights up.</dd>
      <dt>The big picture</dt><dd>The program does not need 632 of the 1,024 bits. They are free, so the picture is there. The wall shows the memory of the machine in the middle: each of its dots is made of 1,024 machines. The answers stay right.</dd>
@@ -376,9 +376,9 @@
      <dt>Your program</dt><dd>It runs on the GPU like all the others, on the machine in the middle. The Baby had no list like this one and no names such as LDN: people switched on each bit by hand, with the buttons under the screen. The names came later.</dd>
 -    <dt>The narrator</dt><dd>A synthetic voice: Kokoro, a speech network with 82 million parameters, which runs on the CPU of this computer. Nothing goes out. The man is British, and the demo gives him vowels of the north of England, such as in "up", "last" and "one". It is not the voice of a real person from Manchester.</dd>
 -    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and the CPU go through the same programs in the same order, one after the other, for 10 seconds at most, and both ways on the CPU use all its cores. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
-+    <dt>The narrator</dt><dd>The tutorial and the first story were recorded with <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noopener">Kokoro</a>, a speech network, in Java with <a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>. What he says about a running program is new each time, and so are the other stories. There the browser speaks, with an English voice of this computer, and a British one if there is one. So he sounds different in these places, and on each computer. Voices that would send the text to a server are not used.</dd>
++    <dt>The narrator</dt><dd>The tutorial, the explanation of the story and the first story were recorded with <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noopener">Kokoro</a>, a speech network, in Java with <a href="https://github.com/qxoticai/qxotic" target="_blank" rel="noopener">jinfer</a>. What he says about a running program is new each time, and so are the other stories. There the browser speaks, with an English voice of this computer, and a British one if there is one. So he sounds different in these places, and on each computer. Voices that would send the text to a server are not used.</dd>
 +    <dt>Find a program</dt><dd>Eight instructions are picked at random, with the lines 0 to 15. Line 9 stops, line 10 has a 1. A program may take 40 steps. The GPU and one core of the CPU go through the same programs in the same order, one after the other, for 10 seconds at most. The exact simulator checks each program that was found. Numbers up to about 60 are found quickly; for large ones there may be nothing.</dd>
-     <dt>The story</dt><dd>A very small language model, stories260K by Andrej Karpathy, with about 260,000 weights. It only knows short stories for children, and often they make little sense. Each weight is turned into its own program for a Baby, with 29 instructions at most, because the Baby can only subtract. Other Babies add up what those have found. What the model remembers of the story becomes programs too. Each Baby calculates exactly as in 1948, but they could not have worked together: here the GPU carries the numbers from one to the next, and that is not counted in the speed. Java does what is left: roots, exponentials, and about 5 of 100 multiplications. The weights are rounded to 8 bits.</dd>
+     <dt>The story</dt><dd>A very small language model, stories260K by Andrej Karpathy, with about 260,000 weights, the numbers that it has learned. The large ones of today have many billions. It works out how likely each of 512 pieces of words is to come next. The first story always takes the likeliest one. The others also take a less likely one now and then, by chance, so that each is new. It only knows short stories for children, and often they make little sense. Each weight is turned into its own program for a Baby, with 29 instructions at most, because the Baby can only subtract. Other Babies add up what those have found. What the model remembers of the story becomes programs too. Each Baby calculates exactly as in 1948, but they could not have worked together: here the GPU carries the numbers from one to the next, and that is not counted in the speed. Java does what is left: roots, exponentials, and about 5 of 100 multiplications. The weights are rounded to 8 bits.</dd>
      <dt>The screen</dt><dd>Real: a dot for a zero, a dash for a one, the lowest bit on the left, and the line in use is brighter. The real one shows such a square in its round glass too. Made up: the glow, that the screen is in the photo, and that from far away everything is shown brighter.</dd>
    </dl>
 --- a/src/main/resources/META-INF/resources/program.js
@@ -550,8 +550,8 @@
 +    $('voicing').textContent = e.name === 'NotAllowedError' ? 'Your browser blocked the voice. Press Listen.' : 'This browser has no English voice of its own. You can read along.'
    } finally { clearTimeout(slow); if (mine === telling) talking = false }
  }
--$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (!on) air?.suspend(); if (!on) hush(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
-+$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (on) speaker(); else air?.suspend(); if (!on) hush(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
+-$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (!on) air?.suspend(); if (!on) hush(); else if (introducing) introduce(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
++$('voice').onclick = () => { const on = !pressed('voice'); $('voice').setAttribute('aria-pressed', on); put($('voice'), on ? 'Voice on' : 'Voice off'); if (on) speaker(); else air?.suspend(); if (!on) hush(); else if (introducing) introduce(); else if (tale) tale.recite(); else if (document.body.classList.contains('mirror')) mirror(true); else if (LESSON()) say(LESSON().text, $('lesson')) }
  
  // ---- the tutorial
  let lessons = [], at = -1, solved = false, about = ''
@@ -589,18 +589,18 @@
  }
  $('more').onclick = () => { const open = $('techbody').hidden; $('techbody').hidden = !open; $('more').setAttribute('aria-expanded', open); $('more').textContent = open ? 'Less' : 'More' }
  
---- a/src/main/resources/META-INF/resources/story.js	2027-01-01 13:19:48
-+++ b/src/main/resources/META-INF/resources/story.js	2027-01-01 13:20:11
-@@ -8,7 +8,7 @@
-   const mine = tale = { text: '', over: false, pieces: [], born: 0, told: 0, voice: 0, says: '',
+--- a/src/main/resources/META-INF/resources/story.js	2027-01-01 14:25:26
++++ b/src/main/resources/META-INF/resources/story.js	2027-01-01 14:25:41
+@@ -38,7 +38,7 @@
+   const mine = tale = { text: '', over: false, pieces: [], born: 0, told: 0, voice: 0, says: '', guess: null, guessed: 0, parts: [],
      /** @param begin how it begins */
      tell(begin, luck) {
--      hush(); Object.assign(this, { text: '', over: false, pieces: [], born: performance.now(), told: 0 })
-+      hush(); Object.assign(this, { luck, text: '', over: false, pieces: [], born: performance.now(), told: 0 })
+-      hush(); Object.assign(this, { text: '', over: false, pieces: [], born: performance.now(), told: 0, guess: null, guessed: 0 }); $('guesses').hidden = true
++      hush(); Object.assign(this, { luck, text: '', over: false, pieces: [], born: performance.now(), told: 0, guess: null, guessed: 0 }); $('guesses').hidden = true
        $('told').replaceChildren(); $('how').textContent = 'All machines get their programs'
        line.send(JSON.stringify({ begin, luck }))
        if (pressed('voice')) this.recite()
-@@ -27,28 +27,30 @@
+@@ -82,28 +82,30 @@
      async recite() {
        hush()
        const me = telling, gone = () => me !== telling || tale !== mine
